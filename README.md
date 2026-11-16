@@ -201,6 +201,19 @@ Removes the files in `~/.claude/` and the startup hook. The `.omega/` folders in
 
 Issues and pull requests are welcome. Keep examples neutral: no personal absolute paths, names, emails or keys.
 
+## Support Development
+
+If this project has been useful to you, consider a small donation. Every contribution helps fund new features and keep the project active.
+
+Scan the code below with your wallet, or copy the address. Alternatively you can donate via [PayPal](https://paypal.me/prioregroup).
+
+|Donate with BTC (Bitcoin)|
+|:------------:|
+|![BTC QR code](docs/priore_btc_segwit_safepay.jpg)|
+|`BTC Address (SegWit) : bc1q6mxjea7xfjprl70k80jt8gyqxjvp5j6pa9yzxs`|
+
+This address can only accept BTC (Bitcoin). To avoid losing assets, do NOT send other currencies to this address.
+
 ## License
 
 [MIT](LICENSE)
