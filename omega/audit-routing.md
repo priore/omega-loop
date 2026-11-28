@@ -16,25 +16,31 @@ The coordinator (the session model) decides this on its own, per audit chunk, wi
 2. **Urgency**: is the verdict blocking (user waiting, commit pending, next step depends on it), or can other work continue / is the user away? Idle time makes Qwen free; blocking time makes it expensive.
 3. **Size**: does the whole prompt fit Qwen's current budget (see below)?
 4. **Tokens**: how much budget is left in this session or plan? When it is tight, move more low-risk work to Qwen and reserve opus / fable for high risk. When it is plentiful and time matters, prefer remote.
-5. **Qwen right now**: is it loaded, idle, and has it behaved in this session? Estimate its duration from earlier `bytes=... secs=...` entries in `DECISIONS.log`.
+5. **Qwen right now**: is it loaded, idle, and has it behaved in this session? Estimate its duration from `~/.claude/omega/state/qwen.runs.log`.
 
 Split a mixed diff by risk (`git diff -- <paths>`) so only the risky part pays for opus / fable, and independent low-risk chunks can go to Qwen while the rest runs remotely.
 
 ## Hard limits (not negotiable)
 - High-risk chunks are never approved by Qwen alone.
-- One Qwen job at a time, across all sessions: parallel slots share one context pool and one GPU. If `lms ps` shows it generating, wait only if nothing is blocking, otherwise go remote.
-- Server off or no Qwen model: go remote, do not wait. Model downloaded but not loaded (idle unload): its context is unknown, so the budget is too small for a real audit. For a low-risk, non-blocking chunk, load it first (`lms load <model> --ttl 3600 -y`), then re-run detection to read the real loaded context. If something is blocking, go remote.
-- If Qwen errors, hangs or times out, stop it, send the same chunk to sonnet, and skip Qwen for the rest of the session.
+- One Qwen job at a time, across all sessions: parallel slots share one context pool and one GPU. `audit.sh` and `subagent.sh` enforce it with a machine-wide lock: a busy Qwen is skipped. They also treat LM Studio `generating` (any client, through `lms ps`) as busy. A job process that detached into its own session would keep the lock until it exits. If the wrapper itself is killed, a watchdog kills the job. For Ollama, which reports no busy state, any other open connection to port 11434 counts as busy (needs `lsof`).
+- Server off or no Qwen model: go remote, do not wait. Model downloaded but not loaded (idle unload): its context is unknown, so the scripts skip it. For a low-risk, non-blocking chunk, load it first (`lms load <model> --ttl 3600 -y`), then re-run detection to read the real loaded context. If something is blocking, go remote.
+- If Qwen errors, times out or returns nothing usable, the scripts exclude it for the rest of the session and move on (audit: next provider in the order, so keep `claude` after `qwen`). If it hangs, do not wait for the timeout: kill the `claude --bare` process, which counts as a failure (so does interrupting the job). A skip (unavailable, over budget, busy) does not block it. `OMEGA_QWEN_RETRY=1` lifts the block: use it only when the cause is fixed.
+- Claude and Qwen auditors have no tools, so everything they judge must be in the prompt (Codex can also read the repo, read-only). Quote in `PLAN.md` the project rules and guardrails that apply to the chunk.
 - Any model's finding is real only after proof (failing test or code reading).
 
 ## Qwen context budget
-- The limit is the **loaded** context, not the model's maximum. It is read live at every run by `fallback_manager.py` (LM Studio `/api/v0/models`, Ollama `/api/ps`), shown as `qwen.context` and `qwen.max_prompt_bytes` in `PROVIDER_STATE.json`. Read it again before sizing chunks: it changes when the model is reloaded.
-- Sweet spot: the prompt stays under one third of the loaded context (about 3.5 bytes per token). The rest is for reasoning, output and the harness prompt. Unknown context is treated as 4096 tokens (about 4.7 KB of prompt): some servers silently truncate.
-- `max_prompt_bytes` is the hard ceiling, not the target. Practical size for an audit chunk: about 15 KB until a larger one has proven to finish within the timeout on this machine (`bytes=... secs=...` in `DECISIONS.log`). A 31 KB chunk once gave no verdict (that run also crossed a machine sleep).
+**Never assume a context size or a chunk size. Before sizing or routing anything to Qwen, ask the server**, from the repo root, and size the chunks on the answer:
+
+    python3 ~/.claude/omega/skills/fallback_manager.py   # -> qwen.context, qwen.max_prompt_bytes
+
+- The server is the source of truth, not the model: a model does not reliably know how much context it was loaded with. The limit is the **loaded** context, not the model's maximum (LM Studio `/api/v0/models`, Ollama `/api/ps`), and it changes whenever the model is reloaded: ask again, do not reuse an earlier answer. `audit.sh` and `subagent.sh` also read it again at every run.
+- `context` null (model not loaded): load it and ask again, or go remote.
+- Sweet spot: the prompt stays under one third of the loaded context (about 3.5 bytes per token). The rest is for reasoning, output and the harness prompt. With an unknown context Qwen is skipped (not blocked): the harness prompt alone may not fit, and some servers silently truncate.
+- `max_prompt_bytes` is the hard ceiling, not the target: fitting the context does not mean finishing in time. Size the chunk from measured speed: from the history of this machine in `~/.claude/omega/state/qwen.runs.log` (all repos: context, bytes, seconds, outcome), pick a size expected to finish well within `OMEGA_QWEN_TIMEOUT`. With no history, start with the smallest self-contained chunk, only when nothing is waiting, and grow from what you measure. A real review is far slower than a toy one: a chunk that is only a small fraction of the context can still run out of time, and a timeout blocks Qwen for the session. If in doubt, go remote.
 - `max_prompt_bytes` covers the **whole** prompt (instructions + `PLAN.md` + diff). Aim below it, not at it.
 - Reclaim budget before giving up on Qwen: split the diff by file or concern, keep `PLAN.md` to the invariants of that chunk, drop generated files and lockfiles from the diff. If a chunk still does not fit, send it to sonnet or above; never truncate it.
-- `audit.sh` and `subagent.sh` enforce the budget: an oversized prompt skips Qwen automatically. Every audit and delegated task starts a fresh session, so context never accumulates between jobs. A delegated task that reads files grows its context while running: give Qwen only narrow ones.
-- `OMEGA_QWEN_MAX_BYTES` overrides the budget.
+- `audit.sh` and `subagent.sh` enforce the budget: an oversized prompt skips Qwen automatically. Every audit and delegated task starts a fresh session, so context never accumulates between jobs. The scripts pass the real window to Claude Code (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, otherwise it assumes 200k), so a delegated task compacts in time, and cap each of its file reads to one eighth of it. Compaction works but loses detail and each one can take several minutes on Qwen, so a long task may hit the timeout unfinished: give it only narrow tasks.
+- `OMEGA_QWEN_MAX_BYTES` overrides the budget when the context is known (an unknown context always skips Qwen).
 
 ## How to run
 Always set the order explicitly (without it the default is `codex qwen claude`, or `qwen claude codex` without Codex):

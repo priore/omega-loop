@@ -1,3 +1,95 @@
 # Shared shell helpers (sourced by audit.sh and subagent.sh).
-# hard wall-clock cap: SIGKILL from a parent, because the child may trap or ignore SIGALRM
-capped() { perl -e '$t=shift; $p=fork//die; exec @ARGV unless $p; $end=time+$t; while(waitpid($p,1)==0){ if(time>=$end){kill "KILL",$p; waitpid($p,0); exit 124} sleep 1 } exit($?&127 ? 1 : $?>>8)' "$@"; }
+# State shared by every session on this machine: the Qwen lock and the per-session block markers.
+STATE_DIR="${OMEGA_STATE_DIR:-$HOME/.claude/omega/state}"
+SID="${CLAUDE_CODE_SESSION_ID:-nosession}"
+BLOCK="$STATE_DIR/qwen.blocked.${SID//\//_}"
+# qwen_run exit codes that are not Qwen failures
+QWEN_BUSY=75
+QWEN_SKIP=90
+
+# true if Qwen failed earlier in this session. Without a session id the block expires after 4 hours.
+qwen_blocked() {
+  [ "${OMEGA_QWEN_RETRY:-0}" = 1 ] && rm -f "$BLOCK"
+  [ -f "$BLOCK" ] || return 1
+  [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -z "$(find "$BLOCK" -mmin +240)" ]
+}
+qwen_block() {
+  if ! { mkdir -p "$STATE_DIR" && echo "$(date +%FT%T) $1" > "$BLOCK"; }; then
+    echo "[omega] WARNING: cannot write $BLOCK, Qwen is NOT blocked: leave it out of the next runs" >&2
+    return 1
+  fi
+  find "$STATE_DIR" -name 'qwen.blocked.*' -mtime +7 -exec rm -f {} + 2>/dev/null || true  # old sessions
+}
+
+# qwen_run <seconds> <command...>: one Qwen job at a time on this machine, with a hard wall-clock cap.
+# Lock: kernel flock, inherited by the child, so it lasts exactly as long as the job and can never go stale.
+# Cap: SIGKILL to the whole process group (the child may trap SIGALRM or spawn processes).
+# Exit: the command's status, 124 on timeout, 130 if interrupted, QWEN_BUSY if another job holds the lock.
+qwen_run() {
+  local secs="$1"; shift
+  # digits only and not zero, otherwise perl would expire the job at once
+  if ! [[ "$secs" =~ ^[0-9]{1,6}$ ]] || ((10#$secs == 0)); then
+    echo "[omega] invalid Qwen timeout '$secs', using 900" >&2; secs=900
+  fi
+  command -v "$1" >/dev/null || { echo "qwen skipped: command not found: $1"; return $QWEN_SKIP; }
+  mkdir -p "$STATE_DIR" || return $QWEN_SKIP
+  # the lock cannot see other LM Studio clients: ask the server too
+  if [[ "${ANTHROPIC_BASE_URL:-}" == *:1234* ]] && command -v lms >/dev/null; then
+    local ps rc probe="${OMEGA_PROBE_TIMEOUT:-5}"
+    [[ "$probe" =~ ^[1-9][0-9]{0,2}$ ]] || probe=5  # perl would treat anything else as no limit
+    ps=$(perl -e 'alarm shift; exec @ARGV' "$probe" lms ps --json 2>/dev/null); rc=$?
+    [ $rc != 142 ] || { echo "qwen skipped: lms ps did not answer"; return $QWEN_SKIP; }  # 142 = SIGALRM
+    if printf '%s' "$ps" | grep -q '"status"[[:space:]]*:[[:space:]]*"generating"'; then
+      echo "qwen busy: LM Studio is generating for another client"; return $QWEN_BUSY
+    fi
+  fi
+  # Ollama reports no busy state: an open connection to it means another client (an idle one counts too: safe side)
+  case "${ANTHROPIC_BASE_URL:-}" in *:11434*)
+    if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:11434 -sTCP:ESTABLISHED 2>/dev/null)" ]; then
+      echo "qwen busy: another client is connected to Ollama"; return $QWEN_BUSY
+    fi ;;
+  esac
+  perl -e '
+    use Fcntl qw(:flock);
+    use POSIX ();
+    ($lock, $busy, $skip, $t) = splice @ARGV, 0, 4;
+    $^F = 1000;  # keep the lock descriptor open across exec
+    unless (open($fh, ">>", $lock)) { print "qwen skipped: cannot open $lock: $!\n"; exit $skip }
+    unless (flock($fh, LOCK_EX | LOCK_NB)) { print "qwen busy: another job holds the lock\n"; exit $busy }
+    $SIG{$_} = sub { $got = 1 } for qw(TERM INT HUP);  # set before fork: no window without a handler
+    # watchdog pipe: only this wrapper keeps the write end, so end-of-file means the wrapper is gone
+    pipe($alive, $hold) or die "pipe: $!\n";
+    $p = fork // die;
+    unless ($p) {
+      setpgrp(0, 0);
+      $job = $$;
+      # the job starts its own watchdog before running, so there is no unwatched moment;
+      # double fork: the job never sees a child it did not create
+      $mid = fork // POSIX::_exit($skip);
+      unless ($mid) {
+        POSIX::_exit(0) if fork // POSIX::_exit(1);
+        setpgrp(0, 0);                                      # survive the kill of the job group
+        close $_ for $hold, $fh, *STDIN, *STDOUT, *STDERR;  # hold neither the lock nor the output pipe
+        # a byte means the wrapper already cleaned up (the group id may be reused: do not touch it);
+        # end of file without it means the wrapper died
+        kill "KILL", -$job unless sysread($alive, $x, 1);
+        POSIX::_exit(0);
+      }
+      waitpid($mid, 0);
+      POSIX::_exit($skip) if $?;                            # no watchdog, no job
+      close $alive; close $hold;
+      exec @ARGV; POSIX::_exit(127);
+    }
+    close $alive;
+    setpgrp($p, $p);
+    sub stop { kill "KILL", -$p; waitpid($p, 0); syswrite($hold, "x"); exit shift }
+    $end = time + $t;
+    while (waitpid($p, 1) == 0) { stop(130) if $got; stop(124) if time >= $end; select(undef, undef, undef, 0.2) }
+    $st = $?;
+    kill "KILL", -$p;  # leftovers of a finished job would keep the lock
+    syswrite($hold, "x");  # tell the watchdog there is nothing left to do
+    $rc = $st & 127 ? 1 : $st >> 8;
+    # busy and skip are reserved: coming from the job they are plain failures
+    exit($rc == $busy || $rc == $skip ? 1 : $rc)
+  ' "$STATE_DIR/qwen.lock" "$QWEN_BUSY" "$QWEN_SKIP" "$secs" "$@"
+}

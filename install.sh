@@ -9,10 +9,17 @@ command -v claude  >/dev/null || echo "Warning: 'claude' not found in PATH (Clau
 mkdir -p "$DEST/omega" "$DEST/skills/omega-loop"
 # does not overwrite projects.json (the user's local settings)
 [ -f "$DEST/omega/projects.json" ] && KEEP=$(cat "$DEST/omega/projects.json") || KEEP=""
-cp -R "$SRC/omega/." "$DEST/omega/"
+# replace files by rename, never in place: bash reads a running script incrementally, and another
+# session may be in the middle of an audit
+put() { cp "$1" "$2.new.$$" && mv -f "$2.new.$$" "$2"; }
+(cd "$SRC/omega" && find . -type f ! -path '*/__pycache__/*') | while IFS= read -r f; do
+  mkdir -p "$DEST/omega/$(dirname "$f")"
+  put "$SRC/omega/$f" "$DEST/omega/$f"
+done
 rm -f "$DEST/omega/projects.example.json"
+rm -rf "$DEST/omega/skills/__pycache__"
 if [ -n "$KEEP" ]; then printf '%s\n' "$KEEP" > "$DEST/omega/projects.json"; else echo '{}' > "$DEST/omega/projects.json"; fi
-cp "$SRC/skill/SKILL.md" "$DEST/skills/omega-loop/SKILL.md"
+put "$SRC/skill/SKILL.md" "$DEST/skills/omega-loop/SKILL.md"
 chmod +x "$DEST"/omega/*.sh "$DEST"/omega/skills/*.sh "$DEST"/omega/skills/*.py
 
 # SessionStart hook in settings.json (with backup, idempotent)
@@ -20,7 +27,7 @@ python3 - <<'PY'
 import json, os, shutil
 p = os.path.expanduser("~/.claude/settings.json")
 s = json.load(open(p)) if os.path.exists(p) else {}
-if os.path.exists(p): shutil.copy(p, p + ".omega.bak")
+before = json.dumps(s, sort_keys=True)
 cmd = "bash $HOME/.claude/omega/session_start.sh"
 # model routing is resolved at runtime (session_start.sh); drop the fixed 1.1.0 routing if present
 if s.get("model") == "opusplan": del s["model"]
@@ -28,7 +35,9 @@ if s.get("env", {}).get("CLAUDE_CODE_SUBAGENT_MODEL") == "haiku": del s["env"]["
 lst = s.setdefault("hooks", {}).setdefault("SessionStart", [])
 if not any(h.get("command") == cmd for e in lst for h in e.get("hooks", [])):
     lst.append({"hooks": [{"type": "command", "command": cmd}]})
-json.dump(s, open(p, "w"), indent=2)
+if json.dumps(s, sort_keys=True) != before:  # a re-run with nothing to change keeps the original backup
+    if os.path.exists(p): shutil.copy(p, p + ".omega.bak")
+    json.dump(s, open(p, "w"), indent=2)
 PY
 
 # keep .omega/ out of git in all your repos

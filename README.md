@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.3.1 · [MIT](LICENSE)
+Version 1.4.0 · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
 **A workflow where one AI writes the code and another one checks it, before you ever see it.**
 
@@ -54,15 +54,15 @@ flowchart TD
 ```mermaid
 flowchart LR
     subgraph With Codex
-        C1[Claude: coordinates and writes] --> C2[Codex: reviews]
+        C1[Claude: coordinates and writes] --> C2[Reviewer chosen per change:<br/>Claude, local Qwen or Codex]
     end
     subgraph Without Codex
-        S1[Claude: coordinates and writes] --> S2[A clean, separate<br/>Claude session: reviews]
+        S1[Claude: coordinates and writes] --> S2[A clean, separate<br/>Claude or local Qwen session: reviews]
     end
 ```
 
-* **Codex present:** Claude coordinates and writes, Codex is the reviewer.
-* **Codex absent:** the reviewer is a second Claude session, fresh and with no memory of what was written.
+* **Codex present:** Claude coordinates and writes; Codex is one of the possible reviewers (see *Model routing*).
+* **Codex absent:** the reviewer is a fresh Claude or local Qwen session with no memory of what was written.
 * **Codex runs out of tokens (or errors):** its work passes to Claude immediately, without stopping.
 * **Claude runs out of tokens:** the review passes to Codex, and you can have Codex resume the work with a single command (see below).
 * **You install Codex later:** it is detected automatically, in every new chat. Nothing to configure.
@@ -100,7 +100,7 @@ Your selected model (Sonnet, Opus or Fable) stays the brain and orchestrator. If
 * Qwen not available: **Sonnet** takes its place.
 * Sonnet already the main model and no Qwen: **Haiku** for the delegated tasks.
 
-**Audit routing is automatic.** For each part of a change the orchestrator chooses the reviewer: local Qwen (free but slow), Sonnet, Opus or Fable (faster, paid in tokens, increasingly expensive), optionally Codex. It weighs risk, whether something is waiting, size and token budget. Qwen's loaded context is read live, and prompts above a third of it never reach Qwen. Full rule: [omega/audit-routing.md](omega/audit-routing.md).
+**Audit routing is automatic.** For each part of a change the orchestrator chooses the reviewer: local Qwen (free but slow), Sonnet, Opus or Fable (faster, paid in tokens, increasingly expensive), optionally Codex. It weighs risk, whether something is waiting, size and token budget. Qwen's loaded context is read live, and prompts above a third of it never reach Qwen. Only one Qwen job runs at a time, and after a failure Qwen is set aside for the rest of the session. Full rule: [omega/audit-routing.md](omega/audit-routing.md).
 
 Detection runs at every session start and every run: start Qwen later and it is picked up automatically.
 

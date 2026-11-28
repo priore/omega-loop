@@ -21,7 +21,6 @@ def codex_ok():
 
 # Both servers expose an Anthropic-compatible /v1/messages.
 OLLAMA, LMSTUDIO = "http://localhost:11434", "http://localhost:1234"
-UNKNOWN_CONTEXT = 4096  # conservative when the server does not report the loaded context
 
 def get_json(url):
     try:
@@ -34,9 +33,12 @@ def is_qwen(name):
     return "qwen" in name.lower() and "embed" not in name.lower()
 
 def max_prompt_bytes(context):
-    """Sweet spot: prompt under one third of the loaded context, about 3.5 bytes per token."""
+    """Sweet spot: prompt under one third of the loaded context, about 3.5 bytes per token.
+    Unknown context = 0, Qwen is skipped: the harness alone may not fit the window."""
+    if not context:
+        return 0
     override = os.environ.get("OMEGA_QWEN_MAX_BYTES", "")
-    return int(override) if override.isdigit() else int((context or UNKNOWN_CONTEXT) / 3 * 3.5)
+    return int(override) if override.isdigit() else int(context / 3 * 3.5)
 
 def qwen_entry(kind, url, model, context):
     return {"kind": kind, "url": url, "model": model, "context": context,
@@ -82,7 +84,7 @@ def main_model():
 
 def delegate(main, qwen, prompt_bytes=0):
     """Model for non-orchestrator work: Qwen if the prompt fits, else Sonnet (Haiku if Sonnet already orchestrates)."""
-    if qwen and prompt_bytes <= qwen["max_prompt_bytes"]:
+    if qwen and qwen["max_prompt_bytes"] > 0 and prompt_bytes <= qwen["max_prompt_bytes"]:
         return "qwen"
     return "haiku" if "sonnet" in main else "sonnet"
 

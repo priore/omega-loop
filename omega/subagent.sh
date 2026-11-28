@@ -2,22 +2,37 @@
 # subagent.sh "<prompt>" — runs a delegated task on the resolved delegate model (stdout = answer).
 # Resolution (fallback_manager.py): local Qwen (Ollama/LM Studio) > Sonnet; Haiku when Sonnet is the orchestrator.
 # Qwen is skipped when the prompt exceeds its context budget (see audit-routing.md); if it fails or times out
-# (OMEGA_QWEN_TIMEOUT, default 900 s) the remote delegate takes over.
+# (OMEGA_QWEN_TIMEOUT, default 900 s) the remote delegate takes over and Qwen stays blocked for the session.
+# A busy Qwen (one job at a time) also goes remote, without blocking it.
 # Set OMEGA_MAIN_MODEL to the orchestrator's model (sonnet|opus|fable) for exact resolution.
 set -u
 O="$(cd "$(dirname "$0")" && pwd)"
 . "$O/lib.sh"
 resolve() { OMEGA_NOWRITE=1 python3 "$O/skills/fallback_manager.py"; }
 J() { printf '%s' "$S" | python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+# a zero budget forces the non-Qwen delegate
+remote() { S=$(OMEGA_QWEN_MAX_BYTES=0 OMEGA_PROMPT_BYTES=1 resolve); D=$(J 'd["delegate"]'); D=${D:-sonnet}; }
 BYTES=$(printf '%s' "$1" | wc -c | tr -d ' ')
 S=$(OMEGA_PROMPT_BYTES=$BYTES resolve)
 D=$(J 'd["delegate"]')
+D=${D:-sonnet}  # detection failed
+if [ "$D" = qwen ] && qwen_blocked; then
+  echo "[subagent] qwen blocked for this session, using the remote delegate" >&2
+  remote
+fi
 if [ "$D" = qwen ]; then
-  if OUT=$(ANTHROPIC_BASE_URL=$(J 'd["qwen"]["url"]') ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= capped "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$1" --bare --model "$(J 'd["qwen"]["model"]')" --no-session-persistence --tools "Read,Grep,Glob" </dev/null) && [ -n "$OUT" ]; then
-    printf '%s\n' "$OUT"; exit 0
+  # tell Claude Code the real window (it assumes 200k for unknown models) so it compacts in time,
+  # and cap each file read to one eighth of it
+  CTX=$(J 'd["qwen"]["context"]'); READ_MAX=$((CTX / 8))
+  OUT=$(ANTHROPIC_BASE_URL=$(J 'd["qwen"]["url"]') ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CTX CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=$READ_MAX qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$1" --bare --model "$(J 'd["qwen"]["model"]')" --no-session-persistence --tools "Read,Grep,Glob" </dev/null)
+  RC=$?
+  if [ $RC = 0 ] && [ -n "$OUT" ]; then printf '%s\n' "$OUT"; exit 0; fi
+  if [ $RC = $QWEN_BUSY ] || [ $RC = $QWEN_SKIP ]; then
+    echo "[subagent] qwen busy or skipped, using the remote delegate" >&2
+  else
+    qwen_block "subagent exit=$RC"
+    echo "[subagent] qwen failed (exit=$RC), blocked for this session; using the remote delegate" >&2
   fi
-  echo "[subagent] qwen failed, using the remote delegate" >&2
-  # a zero budget forces the non-Qwen delegate
-  S=$(OMEGA_QWEN_MAX_BYTES=0 OMEGA_PROMPT_BYTES=1 resolve); D=$(J 'd["delegate"]')
+  remote
 fi
 exec claude -p "$1" --model "$D" --no-session-persistence --tools "Read,Grep,Glob" </dev/null

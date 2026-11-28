@@ -18,7 +18,7 @@ OMEGA-LOOP turns **Claude Code** into the kernel orchestrator of a plan → buil
 | Orchestrator / kernel | Claude Code (main session) | Codex via `codex_takeover.sh` (manual, from terminal) | Owns state machine, terminal, git. |
 | Architect | Codex (`architect_prompt.md`) | Claude, architect persona | Design and invariants only, no code. |
 | Builder | Claude Code | Codex (`codex exec --full-auto`) | Minimal atomic edits. |
-| Adversarial auditor | Codex | Fresh `claude -p` session | Sees only plan + diff; never the build conversation. |
+| Adversarial auditor | Chosen per chunk (`audit-routing.md`): Qwen, Sonnet, Opus, Fable, Codex | Next provider in the order | Sees only plan + diff; never the build conversation. Never the builder. |
 
 Notes on what is real:
 * ChatGPT has no CLI, so it is not an automated provider; its Architect role goes to Codex or to the Claude persona.
@@ -31,7 +31,10 @@ Notes on what is real:
 * Delegated work (`omega/subagent.sh`) uses local Qwen (Ollama `:11434` / LM Studio `:1234`, Anthropic-compatible endpoint) when detected by `fallback_manager.py` and the prompt fits its context budget.
 * The auditor is chosen per chunk by the orchestrator following `omega/audit-routing.md` (`OMEGA_AUDIT_ORDER`, `OMEGA_AUDIT_MODEL`, `OMEGA_AUDIT_RISK`, `OMEGA_QWEN_TIMEOUT`).
 * Qwen audits only chunks declared `OMEGA_AUDIT_RISK=low`.
-* Context budget: one third of the loaded context at about 3.5 bytes per token (`OMEGA_QWEN_MAX_BYTES` overrides; unknown context = 4096 tokens). `audit.sh` skips Qwen for oversized prompts.
+* One Qwen job at a time per machine (kernel flock in `~/.claude/omega/state/`); a failure or timeout blocks Qwen for the session (`CLAUDE_CODE_SESSION_ID`, otherwise 4 hours; `OMEGA_QWEN_RETRY=1` lifts it). A timeout kills the whole process group.
+* Qwen runs get `CLAUDE_CODE_MAX_CONTEXT_TOKENS` = loaded context; delegated tasks also `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` = one eighth of it.
+* Every audit that reaches Qwen is appended to `~/.claude/omega/state/qwen.runs.log`, used to size later chunks.
+* Context budget: one third of the loaded context at about 3.5 bytes per token (`OMEGA_QWEN_MAX_BYTES` overrides; unknown context = Qwen skipped). `audit.sh` skips Qwen for oversized prompts.
 * Qwen absent: Sonnet instead; Haiku if the orchestrator is already Sonnet.
 * Default audit order, when not overridden: `codex qwen claude` (hybrid) or `qwen claude codex`.
 
@@ -39,7 +42,7 @@ Notes on what is real:
 
 * **Codex unavailable or exhausted** → its role moves to Claude immediately; the loop never stops.
 * **Claude exhausted** → the audit falls back to Codex automatically. The rest of the loop resumes from the terminal with `~/.claude/omega/codex_takeover.sh`, which reads `.omega/` and continues. Claude cannot launch it once exhausted, so state files must be kept current at every transition.
-* `audit.sh` tries providers in order (Codex then Claude in hybrid mode, Claude then Codex otherwise). A provider counts as failed on non-zero exit **or** when its output contains no JSON object with a `verdict`. Every attempt and failure is appended to the ledger.
+* `audit.sh` tries providers in the order set by the orchestrator, or the default one above. A provider counts as failed on non-zero exit **or** when its standard output contains no JSON object whose `verdict` is `APPROVED` or `REJECTED`. A missing or empty diff is rejected without calling any provider. Every attempt and failure is appended to the ledger.
 * If no provider produces a valid verdict, the result is `REJECTED` with exit code 2. A missing verdict is never treated as approval.
 
 ## 3. Files
@@ -53,7 +56,8 @@ Global install (never committed to a project):
 └── omega/
     ├── session_start.sh          # hook: detects providers, injects OMEGA context into every new chat
     ├── audit.sh                  # isolated adversarial audit with failover
-    ├── lib.sh                    # shared helpers (hard timeout)
+    ├── state/                    # runtime: Qwen lock and per-session block markers
+    ├── lib.sh                    # shared helpers (Qwen lock, hard timeout, session block)
     ├── audit-routing.md          # how the orchestrator picks the auditor
     ├── codex_takeover.sh         # resume the loop with Codex when Claude is out of tokens
     ├── projects.json             # per-project settings, kept outside the repos
@@ -131,8 +135,9 @@ Known trade-off: the Swift rules are strict and may flag legitimate code in proj
 ```
 3. `REJECTED` → log, increment iteration, back to Phase 2 with the remediations. After 5 iterations stop and ask the user. Unparseable output counts as one rejection, then ask.
 4. `APPROVED` → log and continue.
+5. A verdict covers only the diff it reviewed (its hash is in the ledger as `diff=`). Every later change must be audited again before commit. The hash is taken from the same private copy of the diff that the auditor receives. A split audit is checked chunk by chunk, with pathspecs that cover every changed file.
 
-The auditor's rules: reject guardrail and project-rule violations, hunt race conditions, null/edge cases, leaks and missing disposal, and ignore comments that claim safety.
+The Claude and Qwen auditors have no tools: they judge only the plan and the diff. Codex may also read the repository, read-only; its answer is taken from its last-message file. Its rules: reject violations of the invariants and project rules quoted in the plan, hunt race conditions, null/edge cases, leaks and missing disposal, and ignore comments that claim safety.
 
 ### Phase 4: Verification and commit
 1. `STATE` = `VERIFICATION`; run the proof commands from `PLAN.md`.

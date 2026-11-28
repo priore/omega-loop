@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Self-check for the Qwen context budget: python3 omega/skills/test_routing.py"""
 import os
-import json, shutil, subprocess, tempfile
+import json, shutil, subprocess, tempfile, time
 from fallback_manager import delegate, lmstudio_pick, max_prompt_bytes, ollama_pick
 
 os.environ.pop("OMEGA_QWEN_MAX_BYTES", None)
 assert max_prompt_bytes(78336) == 91392
-assert max_prompt_bytes(None) == max_prompt_bytes(4096)
+assert max_prompt_bytes(None) == 0
 loaded = {"data": [{"id": "qwen-a", "state": "not-loaded"},
                    {"id": "qwen-b", "state": "loaded", "loaded_context_length": 30000}]}
 q = lmstudio_pick(loaded, None)
@@ -21,26 +21,227 @@ assert lmstudio_pick(None, {"data": [{"id": "qwen-c"}]})["context"] is None
 assert delegate("opus", q, q["max_prompt_bytes"]) == "qwen"
 assert delegate("opus", q, q["max_prompt_bytes"] + 1) == "sonnet"
 assert delegate("claude-sonnet", q, 10**6) == "haiku"
-# audit.sh guards, with a stub detector so that no model is ever called
+assert delegate("opus", {**q, "max_prompt_bytes": 0}, 0) == "sonnet"  # unknown context
+# audit.sh / subagent.sh guards: stub detector and fake `claude`, so no model is ever called
 omega = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = {k: v for k, v in os.environ.items() if not k.startswith(("OMEGA_", "CLAUDE_CODE_SESSION"))}
 with tempfile.TemporaryDirectory() as t:
     shutil.copytree(omega, t + "/o")
-    stub = {"mode": "HYBRID_MULTI_MODEL", "qwen": {"url": "http://127.0.0.1:1", "model": "q", "max_prompt_bytes": 100}}
-    open(t + "/o/skills/fallback_manager.py", "w").write(
-        "import os\ns=%r\nif not os.environ.get('OMEGA_NOWRITE'): open('.omega/PROVIDER_STATE.json','w').write(s)\nprint(s)\n" % json.dumps(stub))
-    os.makedirs(t + "/.omega/drafts"); os.makedirs(t + "/.omega/ledger")
+    def stub(budget, context=8000):
+        q = {"url": "http://127.0.0.1:1", "model": "q", "context": context, "max_prompt_bytes": budget}
+        open(t + "/o/skills/fallback_manager.py", "w").write(
+            "import json,os\nq=%r\nfits=int(os.environ.get('OMEGA_PROMPT_BYTES') or 0)<=int(os.environ.get('OMEGA_QWEN_MAX_BYTES') or q['max_prompt_bytes'])\n"
+            "s=json.dumps({'mode':'HYBRID_MULTI_MODEL','qwen':q,'delegate':'qwen' if fits else 'sonnet'})\n"
+            "if not os.environ.get('OMEGA_NOWRITE'): open('.omega/PROVIDER_STATE.json','w').write(s)\nprint(s)\n" % q)
+    os.makedirs(t + "/bin"); os.makedirs(t + "/.omega/drafts"); os.makedirs(t + "/.omega/ledger")
+    # fake claude: the local call (--bare) obeys FAKE_QWEN, the remote one always answers
+    open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) echo remote-answer;; esac\n')
+    open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n')
+    os.chmod(t + "/bin/claude", 0o755); os.chmod(t + "/bin/lms", 0o755)
     open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
+    env0 = {**BASE, "PATH": t + "/bin:" + BASE["PATH"], "OMEGA_STATE_DIR": t + "/state", "CLAUDE_CODE_SESSION_ID": "s1"}
+    marker = t + "/state/qwen.blocked.s1"
+    ledger = lambda: open(t + "/.omega/ledger/DECISIONS.log").read()
+    def run(args, **env):
+        return subprocess.run(args, cwd=t, capture_output=True, text=True, timeout=60, env={**env0, **env})
     def audit(**env):
-        r = subprocess.run([t + "/o/audit.sh", "1"], cwd=t, capture_output=True, text=True, env={**{k: v for k, v in os.environ.items() if not k.startswith("OMEGA_")}, **env})
+        return run([t + "/o/audit.sh", "1"], **{"OMEGA_AUDIT_ORDER": "qwen", "OMEGA_AUDIT_RISK": "low", **env})
+    def rejected(r):
         assert r.returncode == 2 and '"REJECTED"' in r.stdout, r
         return r.stderr
-    assert "unknown provider 'bogus'" in audit(OMEGA_AUDIT_ORDER="bogus")
-    assert "qwen excluded" in audit(OMEGA_AUDIT_ORDER="qwen")
-    assert "qwen excluded" in open(t + "/.omega/ledger/DECISIONS.log").read()
-    audit(OMEGA_AUDIT_ORDER="qwen", OMEGA_AUDIT_RISK="low")
-    assert "over budget" in open(t + "/.omega/ledger/DECISIONS.log").read()
+    stub(100)
+    assert "unknown provider 'bogus'" in rejected(audit(OMEGA_AUDIT_ORDER="bogus"))
+    assert "qwen excluded" in rejected(audit(OMEGA_AUDIT_RISK=""))
+    assert "qwen excluded" in ledger()
+    rejected(audit())
+    assert "over budget" in ledger() and not os.path.exists(marker)  # a skip does not block
+    stub(10**6)
+    ok = """echo '{"verdict":"APPROVED"}'"""
+    r = audit(FAKE_QWEN=ok)
+    assert r.returncode == 0 and "APPROVED" in r.stdout and not os.path.exists(marker), r
+    assert "context=8000" in r.stderr and "ctx=8000" in ledger()
+    stub(10**6, 5000)  # model reloaded with another window: the next run follows it
+    assert "context=5000" in audit(FAKE_QWEN=ok).stderr
+    stub(10**6)
+    rejected(audit(FAKE_QWEN="echo garbage"))  # no usable verdict blocks
+    assert os.path.exists(marker)
+    rejected(audit(FAKE_QWEN=ok))  # still blocked
+    assert "blocked for this session" in ledger()
+    assert audit(FAKE_QWEN=ok, CLAUDE_CODE_SESSION_ID="s2").returncode == 0  # other sessions unaffected
+    assert audit(FAKE_QWEN=ok, OMEGA_QWEN_RETRY="1").returncode == 0 and not os.path.exists(marker)
+    rejected(audit(FAKE_QWEN="sleep 30", OMEGA_QWEN_TIMEOUT="1"))  # timeout blocks
+    assert os.path.exists(marker); os.remove(marker)
 
-# capped: SIGKILL even if the child ignores SIGALRM
-r = subprocess.run(["bash", "-c", '. "$0/lib.sh"; capped 1 perl -e \'$SIG{ALRM}="IGNORE"; sleep 30\'', omega], timeout=15)
-assert r.returncode == 124
+    history = open(t + "/state/qwen.runs.log").read()
+    assert "model=q ctx=8000 bytes=" in history and " ok" in history and "failed exit=124" in history
+    lines = len(history.splitlines())
+    stub(100); rejected(audit()); stub(10**6)  # a skipped run is not a measurement
+    assert len(open(t + "/state/qwen.runs.log").read().splitlines()) == lines
+    assert "FAILED: exit=" in ledger() and "secs=" in ledger()
+
+    # codex: the verdict comes from the last-message file only, never from the console
+    def codex_says(body):
+        open(t + "/bin/codex", "w").write('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done\n' + body + "\n")
+        os.chmod(t + "/bin/codex", 0o755)
+    codex_says("""echo '{"verdict":"APPROVED"}' > "$out" """)
+    assert audit(OMEGA_AUDIT_ORDER="codex").returncode == 0
+    codex_says("""echo '{"verdict":"APPROVED"}'; echo '{"verdict":"APPROVED"}' >&2; : > "$out" """)
+    rejected(audit(OMEGA_AUDIT_ORDER="codex"))
+    os.remove(t + "/bin/codex")
+
+    # verdict safety: no diff, invalid verdict, verdict-looking text on stderr
+    real = {"OMEGA_AUDIT_ORDER": "claude"}
+    fake = open(t + "/bin/claude").read()
+    def claude_says(script):
+        open(t + "/bin/claude", "w").write("#!/bin/sh\n" + script + "\n")
+    claude_says("""echo '{"verdict":"APPROVED"}'""")
+    assert audit(**real).returncode == 0
+    sha = subprocess.run(["git", "hash-object", "--no-filters", t + "/.omega/drafts/latest.diff"], capture_output=True, text=True).stdout.strip()
+    assert "verdict=APPROVED diff=" + sha in ledger()
+    # the diff changes while the auditor is running: the ledger must name the reviewed one
+    claude_says("""echo changed > .omega/drafts/latest.diff; echo '{"verdict":"APPROVED"}'""")
+    sha = lambda text: subprocess.run(["git", "hash-object", "--stdin"], input=text, capture_output=True, text=True).stdout.strip()
+    assert audit(**real).returncode == 0
+    last = ledger().strip().splitlines()[-1]
+    assert "diff=" + sha("x" * 500) in last and sha("changed\n") not in last
+    open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
+    claude_says("""echo '{"verdict":"MAYBE"}'""")
+    rejected(audit(**real))
+    claude_says("""echo '{"verdict":"APPROVED"}' >&2; echo no verdict""")
+    rejected(audit(**real))
+    claude_says("""echo '{"verdict":"APPROVED"}'""")
+    open(t + "/.omega/drafts/latest.diff", "w").close()
+    rejected(audit(**real))
+    os.remove(t + "/.omega/drafts/latest.diff")
+    rejected(audit(**real))
+    open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
+    open(t + "/bin/claude", "w").write(fake)
+
+    sub = lambda **env: run([t + "/o/subagent.sh", "task"], **env)
+    r = sub(FAKE_QWEN="echo local:$CLAUDE_CODE_MAX_CONTEXT_TOKENS:$CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS")
+    assert r.stdout.strip() == "local:8000:1000", r
+    r = sub(FAKE_QWEN="exit 1")
+    assert r.stdout.strip() == "remote-answer" and os.path.exists(marker), r
+    assert sub(FAKE_QWEN="echo local").stdout.strip() == "remote-answer"
+    os.remove(marker)
+
+    # lock: while one job runs, a second one is refused and Qwen is not blocked
+    lib = lambda script, *a: ["bash", "-c", '. "$0/lib.sh"; ' + script, omega, *a]
+    LMS = "http://localhost:1234"
+    assert run(lib("qwen_run 5 true"), FAKE_LMS='[{"status": "generating"}]', ANTHROPIC_BASE_URL=LMS).returncode == 75  # other client
+    assert run(lib("qwen_run 5 true"), FAKE_LMS='[{"status": "generating"}]', ANTHROPIC_BASE_URL="http://localhost:11434", FAKE_LSOF="").returncode == 0  # Ollama
+    holder = subprocess.Popen(lib('qwen_run 30 sh -c "touch $1; sleep 30"', t + "/started"), env=env0, start_new_session=True)
+    for _ in range(100):
+        if os.path.exists(t + "/started"): break
+        time.sleep(0.1)
+    assert run(lib("qwen_run 5 true")).returncode == 75
+    rejected(audit(FAKE_QWEN=ok))
+    assert sub(FAKE_QWEN="echo local").stdout.strip() == "remote-answer"
+    assert not os.path.exists(marker)
+    os.killpg(holder.pid, 15); holder.wait(timeout=10)  # interrupting the job releases the lock
+    assert run(lib("qwen_run 5 true")).returncode == 0
+
+    open(t + "/bin/lsof", "w").write('#!/bin/sh\nprintf "%s" "$FAKE_LSOF"\n')
+    os.chmod(t + "/bin/lsof", 0o755)
+    ollama = lib("qwen_run 5 true")
+    url = "http://localhost:11434"
+    assert run(ollama, ANTHROPIC_BASE_URL=url, FAKE_LSOF="123").returncode == 75  # other Ollama client
+    assert run(ollama, ANTHROPIC_BASE_URL=url).returncode == 0
+    assert run(ollama, ANTHROPIC_BASE_URL="http://localhost:1234", FAKE_LSOF="123").returncode == 0
+
+    for bad in ("abc", "0", "", "9" * 30):  # invalid timeout falls back to the default instead of expiring at once
+        assert run(lib('qwen_run "$1" sleep 1', bad)).returncode == 0
+
+    # a leftover of a job that ended normally is killed and does not keep the lock
+    r = run(lib("""qwen_run 5 sh -c 'sleep 30 >/dev/null 2>&1 & echo $! > "$0"' "$1" """, t + "/left"))
+    assert r.returncode == 0, r
+    time.sleep(0.5)
+    assert subprocess.run(["kill", "-0", open(t + "/left").read().strip()], capture_output=True).returncode != 0
+    assert run(lib("qwen_run 5 true")).returncode == 0
+
+    for code in (75, 90):  # the job cannot pass itself off as busy or skipped
+        assert run(lib('qwen_run 5 sh -c "exit $1"', str(code))).returncode == 1
+        rejected(audit(FAKE_QWEN="exit %d" % code))
+        assert os.path.exists(marker); os.remove(marker)
+
+    os.remove(t + "/state/qwen.lock"); os.mkdir(t + "/state/qwen.lock")  # lock cannot be opened: skip, no block
+    assert run(lib("qwen_run 5 true")).returncode == 90
+    rejected(audit(FAKE_QWEN=ok))
+    assert sub(FAKE_QWEN="echo local").stdout.strip() == "remote-answer"
+    assert not os.path.exists(marker)
+    os.rmdir(t + "/state/qwen.lock")
+
+    r = run(lib("qwen_run 5 no-such-command-xyz"))
+    assert r.returncode == 90 and "command not found" in r.stdout, r  # missing binary: skip, not a failure
+
+    open(t + "/bin/lms", "w").write('#!/bin/sh\nexec sleep 20\n')  # wedged LM Studio
+    assert run(lib("qwen_run 5 true"), OMEGA_PROBE_TIMEOUT="1", ANTHROPIC_BASE_URL=LMS).returncode == 90
+    assert run(lib("qwen_run 5 true"), OMEGA_PROBE_TIMEOUT="abc", ANTHROPIC_BASE_URL=LMS).returncode == 90  # still bounded
+    os.remove(t + "/bin/lms"); open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n'); os.chmod(t + "/bin/lms", 0o755)
+
+    open(t + "/notadir", "w").close()  # block marker cannot be written: say so
+    r = run(lib("qwen_block x"), OMEGA_STATE_DIR=t + "/notadir")
+    assert r.returncode == 1 and "NOT blocked" in r.stderr, r
+    assert run(lib("qwen_block x && qwen_blocked")).returncode == 0
+    os.remove(marker)
+
+    # watchdog: SIGKILL the wrapper (the job's parent) and the job dies, releasing the lock
+    holder = subprocess.Popen(lib("""qwen_run 30 sh -c 'echo "$PPID $$" > "$0"; exec sleep 30' "$1" """, t + "/ids"),
+                              env=env0, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(100):
+        if os.path.exists(t + "/ids") and open(t + "/ids").read().endswith("\n"): break
+        time.sleep(0.1)
+    wrapper, job = open(t + "/ids").read().split()
+    os.kill(int(wrapper), 9); holder.wait(timeout=10); time.sleep(1.5)
+    assert subprocess.run(["kill", "-0", job], capture_output=True).returncode != 0
+    assert run(lib("qwen_run 5 true")).returncode == 0
+
+    # no unwatched moment: SIGKILL the wrapper right as it appears; a surviving job would leave a file
+    for n, delay in enumerate((0, 0.002, 0.005, 0.01, 0.02, 0.05) * 2):
+        for _ in range(100):  # the previous watchdog may still be releasing the lock
+            if run(lib("qwen_run 5 true")).returncode == 0: break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("lock never released")
+        shell = subprocess.Popen(lib('qwen_run 30 sh -c \'sleep 2; touch "$0"\' "$1"; true', t + "/survived%d" % n),
+                                 env=env0, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(1000):  # only a direct child of this shell, running on this test's own state directory
+            found = subprocess.run(["pgrep", "-P", str(shell.pid), "-f", t + "/state/qwen.lock"],
+                                   capture_output=True, text=True).stdout.split()
+            if found: break
+            time.sleep(0.002)
+        assert found, "wrapper not seen"
+        time.sleep(delay); os.kill(int(found[0]), 9); shell.wait(timeout=10)
+    time.sleep(3)
+    assert not [f for f in os.listdir(t) if f.startswith("survived")]
+    assert run(lib("qwen_run 5 true")).returncode == 0
+
+    # cap: SIGKILL to the whole group, even if the child ignores signals and has spawned processes
+    script = """qwen_run 1 sh -c 'trap "" ALRM TERM; sleep 30 & echo $! > "$0"; wait' "$1" """
+    r = run(lib(script, t + "/pid"))
+    assert r.returncode == 124, r
+    time.sleep(0.5)
+    assert subprocess.run(["kill", "-0", open(t + "/pid").read().strip()], capture_output=True).returncode != 0
+
+# installer and uninstaller, in a throwaway HOME
+root = os.path.dirname(omega)
+if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installed copy
+    with tempfile.TemporaryDirectory() as home:
+        e = {**BASE, "HOME": home, "GIT_CONFIG_GLOBAL": home + "/.gitconfig", "XDG_CONFIG_HOME": home + "/.config"}
+        os.makedirs(home + "/.claude")
+        settings = home + "/.claude/settings.json"
+        open(settings, "w").write('{"model":"opus"}')
+        def script(name):
+            r = subprocess.run(["bash", root + "/" + name], env=e, capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, r
+        script("uninstall.sh")  # settings without hooks
+        script("install.sh")
+        inode = os.stat(home + "/.claude/omega/audit.sh").st_ino
+        script("install.sh")
+        assert os.stat(home + "/.claude/omega/audit.sh").st_ino != inode  # renamed into place
+        assert json.load(open(settings + ".omega.bak")) == {"model": "opus"}  # original backup kept
+        assert os.access(home + "/.claude/omega/audit.sh", os.X_OK)
+        assert not [f for _, _, fs in os.walk(home + "/.claude/omega") for f in fs if ".new." in f or f.endswith(".pyc")]
+        script("uninstall.sh")
+        assert not os.path.exists(home + "/.claude/omega") and "session_start" not in open(settings).read()
 print("ok")

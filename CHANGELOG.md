@@ -1,0 +1,88 @@
+# Changelog
+
+All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [1.4.0] - 2026-11-28
+
+### Added
+- Machine-wide Qwen lock: one local job at a time across all sessions. LM Studio generating for another client, or another open connection to Ollama (needs `lsof`), also counts as busy.
+- Session block: after a Qwen failure, timeout, unusable answer or interruption, Qwen is excluded for the rest of the session (4 hours when there is no session id). `OMEGA_QWEN_RETRY=1` lifts it. Busy or skipped runs do not block.
+- The real Qwen window is passed to Claude Code (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`); delegated tasks also cap each file read to one eighth of it.
+- Watchdog: if the Qwen wrapper is killed, even with `SIGKILL`, the job is killed too.
+- This changelog.
+- Machine-wide Qwen speed history (`qwen.runs.log`); failed audits record exit code, size and duration.
+- Rule: every applied change is audited; an edit after an approval voids it. The ledger records the verdict and the hash of the reviewed diff.
+
+### Changed
+- The routing rule requires asking the server for the loaded context before sizing work. The fixed practical chunk size is gone: chunks are sized from measured speed.
+- An unknown context (model not loaded) now skips Qwen instead of assuming a small window, which Claude Code rejects with `Prompt is too long`.
+- A timeout, or the end of a job, kills the whole Qwen process group.
+- Delegated tasks fall back to the remote model when Qwen fails, is busy or is skipped.
+- The audit log records the context used by each Qwen audit.
+
+### Fixed
+- The auditor prompt pointed at files the auditor cannot read; in real runs Qwen answered with imitated tool calls and no verdict. The prompt now says everything is inline, so the plan must quote the project rules that apply (Codex may still read the repository, read-only).
+- The Codex verdict is read from its last-message file.
+- LM Studio activity no longer marks an Ollama Qwen as busy.
+- A missing or empty diff is now rejected; it could be approved.
+- Only `APPROVED` and `REJECTED` count as verdicts, read from the provider's standard output only: text echoed on standard error, including the diff itself, can no longer become the verdict.
+- `codex_takeover.sh` no longer lets Codex audit the diff it wrote.
+- `uninstall.sh` no longer fails when `settings.json` has no hooks.
+- `install.sh` replaces files by rename, so an audit running in another session cannot execute half-new code; a re-run with nothing to change keeps the original settings backup.
+- Delegated tasks fall back to Sonnet if provider detection fails.
+- Outdated statements about audit order and reviewers in the README, specification and skill.
+- An invalid or zero `OMEGA_QWEN_TIMEOUT` no longer expires the job at once; 900 s is used.
+- A wedged `lms ps` can no longer hang a run (5 s limit).
+- A missing command or an unopenable lock file skips Qwen instead of blocking it.
+- A block marker that cannot be written is now reported.
+- A compiled Python cache file is no longer tracked or installed.
+
+## [1.3.1] - 2026-11-28
+
+### Fixed
+- The skill states that Qwen needs `OMEGA_AUDIT_RISK=low`, and the exclusion is written to `DECISIONS.log`.
+- The routing rule says to load an unloaded Qwen before using it, so its real context can be read.
+
+## [1.3.0] - 2026-11-28
+
+### Added
+- `omega/audit-routing.md`: the orchestrator chooses the auditor for each chunk (Qwen, Sonnet, Opus, Fable, optionally Codex) from risk, urgency, size, token budget and Qwen's state.
+- `OMEGA_AUDIT_ORDER`, `OMEGA_AUDIT_MODEL`, `OMEGA_AUDIT_RISK` and `OMEGA_QWEN_TIMEOUT`.
+- Qwen context budget read from the server (one third of the loaded context); oversized prompts skip Qwen.
+- `omega/lib.sh` (hard timeout) and the `omega/skills/test_routing.py` self-check.
+- Support section in the README, with updated donation details.
+
+### Changed
+- Qwen audits only chunks declared low risk.
+- The audit log records model, prompt size and duration.
+- Unknown providers in the audit order are ignored.
+
+## [1.2.0] - 2026-11-11
+
+### Added
+- Runtime model routing: a local Qwen (Ollama or LM Studio) handles delegated tasks (`omega/subagent.sh`) and audits when available; otherwise Sonnet, or Haiku when Sonnet is the orchestrator.
+
+### Changed
+- Audit order includes Qwen.
+- The installer removes the fixed routing introduced in 1.1.0.
+
+### Fixed
+- Qwen runs through `claude --bare`, because the LM Studio template rejects multiple system messages.
+
+## [1.1.0] - 2026-10-30
+
+### Added
+- The installer sets fixed model routing: `opusplan`, with Haiku for subagents.
+
+## [1.0.0] - 2026-10-30
+
+### Added
+- First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
+- English documentation and scripts, `VERSION` file.
+
+[1.4.0]: https://github.com/priore/omega-loop/compare/v1.3.1...v1.4.0
+[1.3.1]: https://github.com/priore/omega-loop/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/priore/omega-loop/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/priore/omega-loop/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/priore/omega-loop/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/priore/omega-loop/releases/tag/v1.0.0

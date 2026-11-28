@@ -1,3 +1,4 @@
 .omega/
 .DS_Store
 omega/projects.json
+__pycache__/

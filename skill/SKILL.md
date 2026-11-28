@@ -10,34 +10,35 @@ Tooling lives in `~/.claude/omega/`. Per-repo state lives in `.omega/` of the cu
 Rules: the writer never reviews its own diff. Project CLAUDE.md rules still win (commit-per-phase confirmations, CHANGELOG, etc.). Never use `--no-verify`.
 
 ## Provider failover
-- Codex out of tokens/erroring: its role (architect, builder, auditor) moves to Claude immediately, without stopping the loop. `audit.sh` does this by itself (codex → claude).
+- Codex out of tokens/erroring: its role (architect, builder, auditor) moves to Claude immediately, without stopping the loop. `audit.sh` does this by itself (next provider in its order).
 - Claude out of tokens: `audit.sh` falls back to Codex; the rest of the loop resumes from the terminal with `~/.claude/omega/codex_takeover.sh` (reads `.omega/` and continues). Claude cannot launch it once exhausted: ask the user to do it, and always keep STATE.json/DECISIONS.log current so resuming is possible.
 - Every provider switch must be written to DECISIONS.log.
 
 ## Model routing (runtime)
-Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Everything else goes to local Qwen (Ollama :11434 / LM Studio :1234) when available.
+Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Delegated side tasks go to local Qwen (Ollama :11434 / LM Studio :1234) when it can take them; audits follow the routing rule below.
 - Qwen unavailable: Sonnet replaces it; if Sonnet is already the orchestrator, Haiku is used.
 - Delegate read-only side tasks (searches, summaries, validations) with `OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>"` instead of the Agent tool. `PROVIDER_STATE.json` shows `qwen` and `delegate`.
-- **Audit routing is your call**: before every audit, read `~/.claude/omega/audit-routing.md` and pick the auditor per chunk (local Qwen, Sonnet, Opus, Fable, optionally Codex) from risk, urgency, size, token budget and Qwen's live state, without asking. Pass it with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`; Qwen runs only if you also set `OMEGA_AUDIT_RISK=low` (never for high-risk chunks). Log every routing choice in DECISIONS.log.
-- Qwen's context budget (`qwen.max_prompt_bytes` in `PROVIDER_STATE.json`) is read live; the same routing limits apply to delegated tasks.
+- **Audit routing is your call**: before every audit, read `~/.claude/omega/audit-routing.md` and pick the auditor per chunk (local Qwen, Sonnet, Opus, Fable, optionally Codex) from risk, urgency, size, token budget and Qwen's live state, without asking. Pass it with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`; Qwen runs only if you also set `OMEGA_AUDIT_RISK=low` (never for high-risk chunks). The scripts allow one Qwen job at a time and block it for the session after a failure. Log every routing choice in DECISIONS.log.
+- Never assume Qwen's context: before sizing chunks or delegating, run `fallback_manager.py` and adapt to the `qwen.context` / `qwen.max_prompt_bytes` it reads from the server right then; the same routing limits apply to delegated tasks.
 
 ## Phase 0 — Bootstrap (every run, re-detects Codex)
 1. `python3 ~/.claude/omega/skills/fallback_manager.py` → `.omega/PROVIDER_STATE.json`. Report mode: `HYBRID_MULTI_MODEL` (codex ok) or `CLAUDE_ISOLATED_FULL_STACK`.
 2. Write `.omega/STATE.json` `{"state":"RECON","iteration":0}`. Append every transition/decision to `.omega/ledger/DECISIONS.log`.
 
 ## Phase 1 — Recon + Strategy
-1. Read repo rules/docs, detect stack. Validators in `~/.claude/omega/skills/validate.sh <files>` (scad, swift, cs; AngularJS only with `OMEGA_NG=1`).
+1. Read repo rules/docs, detect stack. Validators in `~/.claude/omega/skills/validate.sh <files>` (scad, swift, cs; AngularJS only for repos enabled in `~/.claude/omega/projects.json` or with `OMEGA_NG=1`).
 2. Architect role: Codex mode → `codex exec --sandbox read-only` with `~/.claude/omega/agents/architect_prompt.md`; fallback → do it yourself as architect persona (no code). 
-3. Write `.omega/PLAN.md`: goals, invariants, acceptance criteria, exact proof commands.
+3. Write `.omega/PLAN.md`: goals, invariants, acceptance criteria, exact proof commands. Quote the project rules and guardrails that apply: the auditor sees only the plan and the diff.
 4. GATE: show the plan, get explicit user approval (AskUserQuestion) before any edit.
 
 ## Phase 2 — Execution (Builder)
-State `EXECUTION`. Minimal atomic edits (Builder = you; in Codex mode may delegate to `codex exec --full-auto` if the user chose it). Run `validate.sh` on changed files. Then `git diff > .omega/drafts/latest.diff` (include untracked via `git add -N` first).
+State `EXECUTION`. Minimal atomic edits (Builder = you; in Codex mode may delegate to `codex exec --full-auto` if the user chose it; then keep `codex` out of the audit order, because the writer never reviews its own diff). Run `validate.sh` on changed files. Then `git diff > .omega/drafts/latest.diff` (include untracked via `git add -N` first).
 
 ## Phase 3 — Adversarial audit
 State `ADVERSARIAL_AUDIT`. Choose the auditor per chunk (`~/.claude/omega/audit-routing.md`), then run `~/.claude/omega/audit.sh <iteration>` with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`: every auditor is isolated, with no memory of the build. Split diffs need every chunk APPROVED. Parse the JSON verdict.
 - REJECTED: log flaws, iteration+1, back to Phase 2 with remediations. Max 5 iterations, then stop and ask the user.
 - APPROVED: log, continue. Unparseable output = treat as REJECTED once, then ask user.
+- **Every applied change gets audited.** A verdict covers only the exact diff it reviewed: any later edit (remediations, optional suggestions, fixes after verification, docs or version bumps) voids it. Regenerate `latest.diff` and audit again before commit, push or install.
 
 ## Phase 4 — Verification + commit
-State `VERIFICATION`: run the PLAN proof commands (build/tests). If green: write `.omega/SUMMARY.md`, state `COMMITTED`, commit following the project's commit rules (ask first if project requires it).
+State `VERIFICATION`: run the PLAN proof commands (build/tests). Before committing, check that what you commit is what was approved: regenerate the diff the same way as in Phase 2 and compare its `git hash-object --no-filters` with the `diff=` of the latest `verdict=APPROVED` line in DECISIONS.log; if it differs, back to Phase 3. For a split audit, log each chunk's pathspec next to its verdict, regenerate every chunk with that pathspec and compare its own hash, and check that the pathspecs together cover every changed file (`git status`).
