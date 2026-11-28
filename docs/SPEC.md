@@ -28,9 +28,12 @@ Notes on what is real:
 ### Model routing (runtime)
 
 * Orchestrator = the model selected in the session (Sonnet, Opus, Fable).
-* Delegated work (`omega/subagent.sh`) and the auditor use local Qwen (Ollama `:11434` / LM Studio `:1234`, Anthropic-compatible endpoint) when detected by `fallback_manager.py`.
+* Delegated work (`omega/subagent.sh`) uses local Qwen (Ollama `:11434` / LM Studio `:1234`, Anthropic-compatible endpoint) when detected by `fallback_manager.py` and the prompt fits its context budget.
+* The auditor is chosen per chunk by the orchestrator following `omega/audit-routing.md` (`OMEGA_AUDIT_ORDER`, `OMEGA_AUDIT_MODEL`, `OMEGA_AUDIT_RISK`, `OMEGA_QWEN_TIMEOUT`).
+* Qwen audits only chunks declared `OMEGA_AUDIT_RISK=low`.
+* Context budget: one third of the loaded context at about 3.5 bytes per token (`OMEGA_QWEN_MAX_BYTES` overrides; unknown context = 4096 tokens). `audit.sh` skips Qwen for oversized prompts.
 * Qwen absent: Sonnet instead; Haiku if the orchestrator is already Sonnet.
-* Audit order: `codex qwen claude` (hybrid) or `qwen claude codex`.
+* Default audit order, when not overridden: `codex qwen claude` (hybrid) or `qwen claude codex`.
 
 ### Failover (token exhaustion or any provider error)
 
@@ -50,6 +53,8 @@ Global install (never committed to a project):
 └── omega/
     ├── session_start.sh          # hook: detects providers, injects OMEGA context into every new chat
     ├── audit.sh                  # isolated adversarial audit with failover
+    ├── lib.sh                    # shared helpers (hard timeout)
+    ├── audit-routing.md          # how the orchestrator picks the auditor
     ├── codex_takeover.sh         # resume the loop with Codex when Claude is out of tokens
     ├── projects.json             # per-project settings, kept outside the repos
     ├── agents/                   # adversary_prompt.md, architect_prompt.md

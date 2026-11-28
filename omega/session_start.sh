@@ -7,7 +7,7 @@ MODE=$(printf '%s' "$S" | python3 -c 'import json,sys;print(json.load(sys.stdin)
 DEL=$(printf '%s' "$S" | python3 -c 'import json,sys;print(json.load(sys.stdin)["delegate"])' 2>/dev/null || echo sonnet)
 python3 - "$MODE" "$DEL" <<'PY'
 import json,sys
-ctx=f"""OMEGA-LOOP ACTIVE (global). Provider mode: {sys.argv[1]} (Codex re-detected each session). Delegate model for non-orchestrator work: {sys.argv[2]} (local Qwen > Sonnet; Haiku if the orchestrator is Sonnet). Delegate side tasks with: OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>".
-For any non-trivial code change (multi-step feature/fix/refactor) in a git repo, follow the `omega-loop` skill protocol: plan with approval gate, builder edits, isolated adversarial audit via ~/.claude/omega/audit.sh (writer never reviews own diff), verify, commit per project rules. Skip for questions, reading code, one-line trivial edits. Project CLAUDE.md rules take precedence."""
+ctx=f"""OMEGA-LOOP ACTIVE (global). Provider mode: {sys.argv[1]} (Codex re-detected each session). Delegate model for non-orchestrator work: {sys.argv[2]} (local Qwen if the prompt fits its context > Sonnet; Haiku if the orchestrator is Sonnet). Delegate side tasks with: OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>".
+For any non-trivial code change (multi-step feature/fix/refactor) in a git repo, follow the `omega-loop` skill protocol: plan with approval gate, builder edits, isolated adversarial audit via ~/.claude/omega/audit.sh (writer never reviews own diff; you choose the auditor per chunk: read ~/.claude/omega/audit-routing.md first), verify, commit per project rules. Skip for questions, reading code, one-line trivial edits. Project CLAUDE.md rules take precedence."""
 print(json.dumps({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":ctx}}))
 PY

@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.2.0 · [MIT](LICENSE)
+Version 1.3.0 · [MIT](LICENSE)
 
 **A workflow where one AI writes the code and another one checks it, before you ever see it.**
 
@@ -95,10 +95,12 @@ It is safe to re-run to update. Before touching Claude Code's settings it saves 
 
 ## Model routing
 
-Your selected model (Sonnet, Opus or Fable) stays the brain and orchestrator. If a local **Qwen** is running in **LM Studio** or **Ollama**, it handles the rest: delegated side tasks (`omega/subagent.sh`) and the isolated audit.
+Your selected model (Sonnet, Opus or Fable) stays the brain and orchestrator. If a local **Qwen** is running in **LM Studio** or **Ollama**, it handles delegated side tasks (`omega/subagent.sh`) and the audits where it is the right choice.
 
 * Qwen not available: **Sonnet** takes its place.
-* Sonnet already the main model and no Qwen: **Haiku** for the rest.
+* Sonnet already the main model and no Qwen: **Haiku** for the delegated tasks.
+
+**Audit routing is automatic.** For each part of a change the orchestrator chooses the reviewer: local Qwen (free but slow), Sonnet, Opus or Fable (faster, paid in tokens, increasingly expensive), optionally Codex. It weighs risk, whether something is waiting, size and token budget. Qwen's loaded context is read live, and prompts above a third of it never reach Qwen. Full rule: [omega/audit-routing.md](omega/audit-routing.md).
 
 Detection runs at every session start and every run: start Qwen later and it is picked up automatically.
 
