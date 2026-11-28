@@ -56,7 +56,8 @@ ORDER=${OMEGA_AUDIT_ORDER:-$ORDER}
 BYTES=$(printf '%s' "$P" | wc -c | tr -d ' ')
 for prov in $ORDER; do
   case "$prov" in codex|qwen|claude) ;; *) echo "[audit] unknown provider '$prov', ignored" >&2; continue ;; esac
-  [ "$prov" = qwen ] && [ "${OMEGA_AUDIT_RISK:-}" != low ] && { echo "[audit] qwen excluded: chunk not declared OMEGA_AUDIT_RISK=low" >&2; continue; }
+  [ "$prov" = qwen ] && [ "${OMEGA_AUDIT_RISK:-}" != low ] && { echo "[audit] qwen excluded: chunk not declared OMEGA_AUDIT_RISK=low" >&2
+    echo "$(date +%FT%T) audit it=$IT qwen excluded: chunk not declared OMEGA_AUDIT_RISK=low" >> .omega/ledger/DECISIONS.log; continue; }
   [ "$prov" = codex ] && ! command -v codex >/dev/null && continue
   echo "[audit] provider=$prov" >&2
   START=$SECONDS

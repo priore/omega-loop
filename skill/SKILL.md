@@ -18,7 +18,7 @@ Rules: the writer never reviews its own diff. Project CLAUDE.md rules still win 
 Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Everything else goes to local Qwen (Ollama :11434 / LM Studio :1234) when available.
 - Qwen unavailable: Sonnet replaces it; if Sonnet is already the orchestrator, Haiku is used.
 - Delegate read-only side tasks (searches, summaries, validations) with `OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>"` instead of the Agent tool. `PROVIDER_STATE.json` shows `qwen` and `delegate`.
-- **Audit routing is your call**: before every audit, read `~/.claude/omega/audit-routing.md` and pick the auditor per chunk (local Qwen, Sonnet, Opus, Fable, optionally Codex) from risk, urgency, size, token budget and Qwen's live state, without asking. Pass it with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`. Log every routing choice in DECISIONS.log.
+- **Audit routing is your call**: before every audit, read `~/.claude/omega/audit-routing.md` and pick the auditor per chunk (local Qwen, Sonnet, Opus, Fable, optionally Codex) from risk, urgency, size, token budget and Qwen's live state, without asking. Pass it with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`; Qwen runs only if you also set `OMEGA_AUDIT_RISK=low` (never for high-risk chunks). Log every routing choice in DECISIONS.log.
 - Qwen's context budget (`qwen.max_prompt_bytes` in `PROVIDER_STATE.json`) is read live; the same routing limits apply to delegated tasks.
 
 ## Phase 0 — Bootstrap (every run, re-detects Codex)

@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.3.0 · [MIT](LICENSE)
+Version 1.3.1 · [MIT](LICENSE)
 
 **A workflow where one AI writes the code and another one checks it, before you ever see it.**
 

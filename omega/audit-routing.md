@@ -23,7 +23,7 @@ Split a mixed diff by risk (`git diff -- <paths>`) so only the risky part pays f
 ## Hard limits (not negotiable)
 - High-risk chunks are never approved by Qwen alone.
 - One Qwen job at a time, across all sessions: parallel slots share one context pool and one GPU. If `lms ps` shows it generating, wait only if nothing is blocking, otherwise go remote.
-- Server off or no Qwen model: go remote, do not wait. Model downloaded but not loaded (idle unload): it loads on demand with an unknown context, so use it only for small, non-blocking chunks.
+- Server off or no Qwen model: go remote, do not wait. Model downloaded but not loaded (idle unload): its context is unknown, so the budget is too small for a real audit. For a low-risk, non-blocking chunk, load it first (`lms load <model> --ttl 3600 -y`), then re-run detection to read the real loaded context. If something is blocking, go remote.
 - If Qwen errors, hangs or times out, stop it, send the same chunk to sonnet, and skip Qwen for the rest of the session.
 - Any model's finding is real only after proof (failing test or code reading).
 

@@ -21,7 +21,6 @@ assert lmstudio_pick(None, {"data": [{"id": "qwen-c"}]})["context"] is None
 assert delegate("opus", q, q["max_prompt_bytes"]) == "qwen"
 assert delegate("opus", q, q["max_prompt_bytes"] + 1) == "sonnet"
 assert delegate("claude-sonnet", q, 10**6) == "haiku"
-
 # audit.sh guards, with a stub detector so that no model is ever called
 omega = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with tempfile.TemporaryDirectory() as t:
@@ -37,6 +36,7 @@ with tempfile.TemporaryDirectory() as t:
         return r.stderr
     assert "unknown provider 'bogus'" in audit(OMEGA_AUDIT_ORDER="bogus")
     assert "qwen excluded" in audit(OMEGA_AUDIT_ORDER="qwen")
+    assert "qwen excluded" in open(t + "/.omega/ledger/DECISIONS.log").read()
     audit(OMEGA_AUDIT_ORDER="qwen", OMEGA_AUDIT_RISK="low")
     assert "over budget" in open(t + "/.omega/ledger/DECISIONS.log").read()
 
