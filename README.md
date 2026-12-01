@@ -115,25 +115,19 @@ Around that judgment, the scripts enforce limits on Qwen:
 
 ```mermaid
 flowchart TD
-    A[Part of a change] --> B["Coordinator judgment:<br/>risk, urgency, size,<br/>tokens, Qwen's state"]
-    B -- "Sonnet, Opus,<br/>Fable or Codex" --> R[Chosen remote reviewer]
-    B -- "Qwen first" --> C{Declared<br/>low risk?}
-    C -- Yes --> D{Not blocked<br/>this session?}
-    D -- Yes --> E{Context known and<br/>prompt in budget?}
-    E -- Yes --> F{Qwen free?}
-    F -- Yes --> G[Qwen reviews]
-    G -- "Error, timeout<br/>or no verdict" --> H[Block Qwen for<br/>this session]
+    A["Coordinator judgment for each part"] -- "Qwen first" --> C{All Qwen<br/>limits met?}
+    A -- "Sonnet, Opus,<br/>Fable or Codex" --> R[Chosen remote reviewer]
+    C -- Yes --> G[Qwen reviews]
     C -- No --> N[Next provider in the order]
-    D -- No --> N
-    E -- No --> N
-    F -- No --> N
-    H --> N
+    G -- "Failed: Qwen blocked<br/>this session" --> N
     R -- Failed --> N
     G -- "Valid verdict" --> V[Verdict and diff hash<br/>written to the log]
     R -- "Valid verdict" --> V
     N -- "Valid verdict" --> V
     N -- "No provider left" --> X([REJECTED])
 ```
+
+Qwen reviews a part only if **all** of these hold: the part was declared low risk, Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
 
 * **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
 * **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued.
@@ -167,22 +161,15 @@ Full rule: [omega/audit-routing.md](omega/audit-routing.md).
 
 ```mermaid
 flowchart TD
-    A([You: describe what you want]) --> B[1. Plan: goals, rules,<br/>proof commands]
-    B --> C{You approve?}
+    B[1. Plan] --> C{You approve?}
     C -- "No, change it" --> B
-    C -- Yes --> D[2. Write the changes]
-    D --> E[Automatic checks<br/>by file type]
-    E -- "Problem found" --> D
-    E -- OK --> F[3. Independent review]
-    F --> G{Approved?}
-    G -- No --> H{5 attempts used?}
-    H -- No --> D
-    H -- Yes --> I([Stop and ask you])
-    G -- Yes --> J[4. Build and tests]
-    J --> K{All green and same<br/>diff as approved?}
+    C -- Yes --> D[2. Write, then automatic<br/>checks by file type]
+    D --> G{3. Independent<br/>review: approved?}
+    G -- "No, under<br/>5 rounds" --> D
+    G -- "No, 5 rounds used" --> I([Stop and ask you])
+    G -- Yes --> K{4. Build and tests green,<br/>same diff as approved?}
     K -- No --> D
-    K -- Yes --> L[5. Commit and summary]
-    L --> M([Done])
+    K -- Yes --> L([5. Commit and summary])
 ```
 
 1. **Plan.** It touches nothing until you approve.
@@ -211,6 +198,7 @@ Reviews from 28 to 30 November 2026, on one machine and a few private projects. 
 **How often the reviewer sent work back** (105 recorded verdicts, Sonnet and Opus):
 
 ```mermaid
+%%{init: {"themeVariables": {"pie1": "#2563eb", "pie2": "#c2410c", "pieOpacity": "1", "pieSectionTextColor": "#ffffff"}}}%%
 pie showData
     title Review verdicts (measured)
     "Approved" : 63
@@ -222,7 +210,7 @@ A rejection is not always a real bug, and one change can be rejected more than o
 **Median review time**, by size of the prompt (plan + changes):
 
 ```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb", "backgroundColor": "transparent"}}, "xyChart": {"width": 480, "height": 380}}}%%
 xychart-beta
     title "Median seconds per review (measured)"
     x-axis ["Sonnet S", "Opus S", "Sonnet M", "Opus M", "Sonnet L", "Opus L"]
@@ -230,7 +218,11 @@ xychart-beta
     bar [8, 30, 31, 79.5, 42, 94.5]
 ```
 
-S: under 20 KB. M: 20 to 60 KB. L: over 60 KB. Runs per bar, left to right: 12, 4, 37, 36, 19, 14.
+| Prompt size | Sonnet (runs) | Opus (runs) |
+|---|---|---|
+| S: under 20 KB | 8 s (12) | 30 s (4) |
+| M: 20 to 60 KB | 31 s (37) | 79.5 s (36) |
+| L: over 60 KB | 42 s (19) | 94.5 s (14) |
 
 | Reviewer | Runs | Median | 90th percentile |
 |---|---|---|---|
@@ -246,7 +238,7 @@ These charts are **estimates**. Example: a change split into 10 parts of equal s
 **Review cost**, where one Sonnet review = 1:
 
 ```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb", "backgroundColor": "transparent"}}, "xyChart": {"width": 480, "height": 380}}}%%
 xychart-beta
     title "Relative review cost, 10 parts (estimate)"
     x-axis ["All Fable", "All Opus", "Routed, no Qwen", "Routed + Qwen"]
@@ -254,31 +246,43 @@ xychart-beta
     bar [40, 20, 11, 5]
 ```
 
+| All Fable | All Opus | Routed, no Qwen | Routed + Qwen |
+|---|---|---|---|
+| 40 | 20 | 11 | **5** |
+
 Routed without Qwen: 9 Sonnet + 1 Opus. With Qwen: 6 Qwen + 3 Sonnet + 1 Opus. In this example routing costs **45% less than all Opus, or 75% less with Qwen**. Weights are Anthropic API list prices as of November 2026 (Sonnet 1, Opus 2, Fable 4, for both input and output) with the same tokens per review; Qwen counts as 0 API cost. Subscription limits work differently. If Qwen fails or is skipped, its parts fall back to a paid model.
 
 **Review time**, remote models only, using the measured 20 to 60 KB medians:
 
 ```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb", "backgroundColor": "transparent"}}, "xyChart": {"width": 480, "height": 380}}}%%
 xychart-beta
     title "Review minutes, 10 parts (estimate)"
-    x-axis ["All Opus, sequence", "Routed, sequence", "Routed, parallel"]
+    x-axis ["All Opus", "Routed", "Parallel"]
     y-axis "Minutes" 0 --> 15
     bar [13.3, 6.0, 1.3]
 ```
+
+| All Opus, in sequence | Routed, in sequence | Routed, in parallel |
+|---|---|---|
+| 13.3 min | 6.0 min | 1.3 min |
 
 The parallel figure is the best case: independent parts, separate working folders and no rate limits. Reviewing everything with Opus in parallel would take about as long, but cost more. Qwen is left out: it is much slower and is meant for work nobody is waiting for.
 
 **Tokens used by repeated reviews:**
 
 ```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb", "backgroundColor": "transparent"}}, "xyChart": {"width": 480, "height": 380}}}%%
 xychart-beta
     title "Cumulative review input (estimate)"
     x-axis "Review rounds" [1, 2, 3, 4, 5]
     y-axis "Thousand tokens" 0 --> 70
     bar [13, 27, 40, 53, 66]
 ```
+
+| Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |
+|---|---|---|---|---|
+| 13k | 27k | 40k | 53k | 66k |
 
 Based on the median measured prompt (46.5 KB, about 13,300 tokens at 3.5 bytes per token), constant in every round. Excludes output, reasoning and the tool's own system prompt. This is the price of reviewing one part; the round limit keeps it bounded.
 
