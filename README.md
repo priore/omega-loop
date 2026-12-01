@@ -1,82 +1,49 @@
 # OMEGA-LOOP
 
-Version 1.4.0 · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
+Version 1.4.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
-**A workflow where one AI writes the code and another one checks it, before you ever see it.**
+**One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
-OMEGA-LOOP runs inside [Claude Code](https://claude.com/claude-code). You install it once and it then works for you on any project. If you also have OpenAI's [Codex](https://github.com/openai/codex) it uses it; if you don't, it works anyway.
-
----
-
-## Why it exists
-
-When you ask an AI to change some code, this is usually what happens:
-
-* the AI writes the code;
-* the AI tells you "done, it works";
-* you trust it, and find the problems later.
-
-It's like letting the student grade their own homework: they tend to say they did great. OMEGA-LOOP adds one simple rule: **whoever writes can never judge their own work**. The check is always done by a different reviewer, who sees only the changes and not the conversation that produced them, and whose job is to find flaws.
-
-## What it does, in plain words
-
-1. **Makes a plan** and shows it to you. It touches nothing until you approve.
-2. **Writes the changes**, small and targeted.
-3. **Has them checked** by an independent reviewer. If problems are found, the AI fixes them and tries again (at most 5 rounds, then it stops and asks you).
-4. **Verifies** that the project builds and the tests pass.
-5. **Saves the changes** (commit) only if everything is fine, following your project's rules.
-
-While working it keeps a log in a `.omega/` folder inside the project, so if something is interrupted it can resume from where it stopped.
-
-### Diagram
+OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen and OpenAI [Codex](https://github.com/openai/codex)** are called in when they are the right choice. You need only Claude Code: the rest is detected automatically and used when present.
 
 ```mermaid
 flowchart TD
-    A([You: describe what you want]) --> B[1. Plan written by the AI]
-    B --> C{Approve the plan?}
-    C -- No, change it --> B
-    C -- Yes --> D[2. Writing the changes]
-    D --> E[Automatic checks<br/>by file type]
-    E --> F[3. Independent reviewer<br/>sees only the changes]
-    F --> G{Approved?}
-    G -- No --> H{Already 5 attempts?}
-    H -- No --> D
-    H -- Yes --> I([Stops and asks you])
-    G -- Yes --> J[4. Build and tests]
-    J --> K{All green?}
-    K -- No --> D
-    K -- Yes --> L[5. Commit and summary]
-    L --> M([Done])
+    A([You describe what you want]) --> B[Plan<br/>you approve it]
+    B --> C[Build<br/>small, targeted edits]
+    C --> D{How risky, urgent<br/>and large is each part?}
+    D -- "low risk, can wait" --> Q["Local Qwen<br/>no API tokens"]
+    D -- "ordinary logic" --> S["Sonnet<br/>fast"]
+    D -- "security, subtle code" --> O["Opus<br/>very strong"]
+    D -- "a miss is very expensive" --> F["Fable<br/>strongest"]
+    D -. "second opinion" .-> X["Codex<br/>another vendor"]
+    Q --> V{Every part<br/>approved?}
+    S --> V
+    O --> V
+    F --> V
+    X -.-> V
+    V -- "No: fix and review again" --> C
+    V -- Yes --> T[Build and tests]
+    T --> Z([Commit, following<br/>your project's rules])
 ```
 
-### Who does what (and what happens if one runs out of tokens)
+## Why you would want it
 
-```mermaid
-flowchart LR
-    subgraph With Codex
-        C1[Claude: coordinates and writes] --> C2[Reviewer chosen per change:<br/>Claude, local Qwen or Codex]
-    end
-    subgraph Without Codex
-        S1[Claude: coordinates and writes] --> S2[A clean, separate<br/>Claude or local Qwen session: reviews]
-    end
-```
+Ask an AI to change code and it usually writes it, tells you "done, it works", and you find the problems later. It is grading its own homework.
 
-* **Codex present:** Claude coordinates and writes; Codex is one of the possible reviewers (see *Model routing*).
-* **Codex absent:** the reviewer is a fresh Claude or local Qwen session with no memory of what was written.
-* **Codex runs out of tokens (or errors):** its work passes to Claude immediately, without stopping.
-* **Claude runs out of tokens:** the review passes to Codex, and you can have Codex resume the work with a single command (see below).
-* **You install Codex later:** it is detected automatically, in every new chat. Nothing to configure.
+In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the change back** for more work ([details](#performance)).
 
-## What you need
+| Killer feature | What it gives you |
+|---|---|
+| **The writer never reviews itself** | The reviewer is a separate session that never sees the conversation that produced the change. Its job is to find flaws. |
+| **The model adapts to the severity** | A rename and an authentication change do not deserve the same reviewer. The coordinator weighs risk, urgency, size, token budget and the state of your local model. |
+| **Split by risk, pay by risk** | A mixed change can be divided, so only the dangerous part goes to an expensive model. |
+| **Your local model earns its keep** | Qwen in LM Studio or Ollama takes low-risk reviews and read-only side tasks without using API tokens, within limits read live from the server. |
+| **A failed reviewer does not stop the review** | Out of tokens, error or unusable answer: the next provider in the order takes over. If nobody gives a valid verdict, the result is **rejected**, never approved by mistake. |
+| **Approval is tied to the exact change** | The log records the hash of the reviewed diff. Any later edit voids the approval. |
+| **Work survives interruptions** | State, plan and decisions stay in `.omega/`, so the work can resume, even with Codex in place of Claude. |
+| **No routing to configure** | Providers are detected at every session and every run. Start Qwen or install Codex later and it is picked up. |
 
-* **Claude Code** installed and working (the VS Code extension is fine too).
-* **macOS or Linux.** On Windows use WSL.
-* **Python 3** (usually already there).
-* Optional: **Codex**, to have a reviewer from a different company.
-
-## Installation
-
-Open the terminal and paste:
+## Quick start
 
 ```bash
 git clone https://github.com/priore/omega-loop.git
@@ -84,41 +51,248 @@ cd omega-loop
 ./install.sh
 ```
 
-Done. The installer:
-
-* copies the files into `~/.claude/` (Claude Code's folder, yours alone);
-* adds a small automatic startup hook so OMEGA-LOOP is ready in every new chat;
-* removes the fixed 1.1.0 routing (`opusplan`, Haiku subagents) if present: routing is now resolved at runtime (see *Model routing*);
-* tells git to ignore the `.omega/` folder in all your projects, so the work log never ends up in your commits.
-
-It is safe to re-run to update. Before touching Claude Code's settings it saves a copy (`settings.json.omega.bak`).
-
-## Model routing
-
-Your selected model (Sonnet, Opus or Fable) stays the brain and orchestrator. If a local **Qwen** is running in **LM Studio** or **Ollama**, it handles delegated side tasks (`omega/subagent.sh`) and the audits where it is the right choice.
-
-* Qwen not available: **Sonnet** takes its place.
-* Sonnet already the main model and no Qwen: **Haiku** for the delegated tasks.
-
-**Audit routing is automatic.** For each part of a change the orchestrator chooses the reviewer: local Qwen (free but slow), Sonnet, Opus or Fable (faster, paid in tokens, increasingly expensive), optionally Codex. It weighs risk, whether something is waiting, size and token budget. Qwen's loaded context is read live, and prompts above a third of it never reach Qwen. Only one Qwen job runs at a time, and after a failure Qwen is set aside for the rest of the session. Full rule: [omega/audit-routing.md](omega/audit-routing.md).
-
-Detection runs at every session start and every run: start Qwen later and it is picked up automatically.
-
-## How to use it
-
-### It starts on its own
-
-Mostly. Every new chat is told to use OMEGA-LOOP for **non-trivial** changes to a project. Questions, code explanations and one-line fixes stay fast and skip the plan. After installing, just **open a new Claude Code chat** in your project (chats that were already open don't see the installation) and describe what you want.
-
-### Starting it manually: `/omega-loop`
-
-To be sure the loop runs, type `/omega-loop` explicitly followed by what you want:
+Open a **new** Claude Code chat in your project and type:
 
 ```text
 /omega-loop add an "Export to PDF" button to the reports page
 ```
 
-Only change the sentence after `/omega-loop`. More examples:
+**You need:** Claude Code (the VS Code extension is fine too), macOS or Linux (on Windows use WSL), Python 3, and a project under git. Qwen and Codex are optional.
+
+<details>
+<summary>What the installer does</summary>
+
+* Copies the files into `~/.claude/` (Claude Code's folder, yours alone).
+* Adds a small startup hook so OMEGA-LOOP is ready in every new chat.
+* Removes the fixed 1.1.0 routing (`opusplan`, Haiku subagents) if present: routing is now resolved at runtime.
+* Tells git to ignore `.omega/` in all your projects, so the work log never ends up in your commits.
+
+It is safe to re-run to update. Before changing Claude Code's settings it saves a copy (`settings.json.omega.bak`).
+
+</details>
+
+## Which models do you have?
+
+| Your setup | Coordinator | Reviewers available | Read-only side tasks |
+|---|---|---|---|
+| Claude only | The Claude model you selected | Sonnet, Opus, Fable (as your plan allows) | Sonnet (Haiku if Sonnet coordinates) |
+| + local Qwen | Same | The above, plus Qwen for low-risk parts | Qwen when it fits, otherwise as above |
+| + Codex | Same | Claude models, plus a different vendor's opinion | As Claude only |
+| Claude + Qwen + Codex | Same | All of them | Qwen when it fits, otherwise as Claude only |
+
+The coordinator normally writes the code too. Every review starts in a fresh session with no memory of the build.
+
+Supported today: Claude models, Codex through its CLI, and local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434). Other providers are not integrated.
+
+## Adaptive model routing
+
+Two kinds of work are routed in two different ways.
+
+### Reviews: judgment inside hard limits
+
+For each part of a change, the coordinator picks **the cheapest reviewer that is safe enough and fast enough right now**, without asking you. It weighs five factors:
+
+| Factor | Question | Effect |
+|---|---|---|
+| **Risk** | What does a missed flaw cost? | Authentication, cryptography, TLS, certificates, signatures, untrusted input, concurrency, data loss and migrations are high risk |
+| **Urgency** | Is someone waiting for the verdict? | Waiting favors a fast remote model; idle time makes Qwen free |
+| **Size** | Does the whole prompt fit Qwen's live budget? | If not, split it or go remote; never truncate it |
+| **Tokens** | How much budget is left? | When tight, more low-risk work goes to Qwen and Opus/Fable are kept for high risk |
+| **Qwen's state** | Loaded, idle, reliable in this session? | If not, go remote |
+
+Typical outcomes. This is guidance, not a fixed table:
+
+| Severity | Example | Typical reviewer |
+|---|---|---|
+| Low, nothing waiting | Small, self-contained, low-impact edit | Qwen |
+| Low, but blocking | Same edit, with you waiting | Sonnet |
+| Ordinary | Business logic, or a part too big for Qwen | Sonnet |
+| High | Security, subtle or hard-to-get-right code | Opus |
+| Critical | Large security-critical design, a disputed or repeatedly rejected verdict, the gate before an irreversible release | Fable |
+| Second opinion | A risky part where another vendor's view helps | Codex |
+
+Around that judgment, the scripts enforce limits on Qwen:
+
+```mermaid
+flowchart TD
+    A[Part of a change] --> B["Coordinator judgment:<br/>risk, urgency, size,<br/>tokens, Qwen's state"]
+    B -- "Sonnet, Opus,<br/>Fable or Codex" --> R[Chosen remote reviewer]
+    B -- "Qwen first" --> C{Declared<br/>low risk?}
+    C -- Yes --> D{Not blocked<br/>this session?}
+    D -- Yes --> E{Context known and<br/>prompt in budget?}
+    E -- Yes --> F{Qwen free?}
+    F -- Yes --> G[Qwen reviews]
+    G -- "Error, timeout<br/>or no verdict" --> H[Block Qwen for<br/>this session]
+    C -- No --> N[Next provider in the order]
+    D -- No --> N
+    E -- No --> N
+    F -- No --> N
+    H --> N
+    R -- Failed --> N
+    G -- "Valid verdict" --> V[Verdict and diff hash<br/>written to the log]
+    R -- "Valid verdict" --> V
+    N -- "Valid verdict" --> V
+    N -- "No provider left" --> X([REJECTED])
+```
+
+* **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
+* **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued.
+* **Timeout:** 900 seconds by default. After a failure Qwen is out for the session (4 hours if there is no session id); being skipped or busy does not block it.
+* **Sized on your machine:** Qwen reviews are logged with context, size, time and outcome, so later parts can be sized from measured speed.
+* **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration.
+
+### Side tasks: a simple rule
+
+Searches, summaries and other read-only tasks go to Qwen if the prompt fits its budget, otherwise to **Sonnet**, or to **Haiku** if Sonnet is already the coordinator. If Qwen is busy, blocked or fails, the remote model takes over.
+
+<details>
+<summary>Manual overrides</summary>
+
+You normally never need these.
+
+| Variable | Effect |
+|---|---|
+| `OMEGA_AUDIT_ORDER` | Provider order, for example `"claude codex"` |
+| `OMEGA_AUDIT_MODEL` | `sonnet`, `opus` or `fable` for the Claude reviewer |
+| `OMEGA_AUDIT_RISK=low` | Declares a part low risk: required for Qwen to review it |
+| `OMEGA_QWEN_TIMEOUT` | Seconds allowed for a Qwen run (default 900) |
+| `OMEGA_QWEN_MAX_BYTES` | Replaces the prompt budget when the context is known |
+| `OMEGA_QWEN_RETRY=1` | Lifts the session block, once the cause is fixed |
+
+</details>
+
+Full rule: [omega/audit-routing.md](omega/audit-routing.md).
+
+## How the loop works
+
+```mermaid
+flowchart TD
+    A([You: describe what you want]) --> B[1. Plan: goals, rules,<br/>proof commands]
+    B --> C{You approve?}
+    C -- "No, change it" --> B
+    C -- Yes --> D[2. Write the changes]
+    D --> E[Automatic checks<br/>by file type]
+    E -- "Problem found" --> D
+    E -- OK --> F[3. Independent review]
+    F --> G{Approved?}
+    G -- No --> H{5 attempts used?}
+    H -- No --> D
+    H -- Yes --> I([Stop and ask you])
+    G -- Yes --> J[4. Build and tests]
+    J --> K{All green and same<br/>diff as approved?}
+    K -- No --> D
+    K -- Yes --> L[5. Commit and summary]
+    L --> M([Done])
+```
+
+1. **Plan.** It touches nothing until you approve.
+2. **Write.** Small, targeted changes.
+3. **Review.** If problems are found, they are fixed and reviewed again (at most 5 rounds, then it stops and asks you).
+4. **Verify.** The build and tests named in the plan must pass, and the diff must be the one that was approved.
+5. **Commit**, following your project's rules.
+
+### When a model runs out of tokens
+
+```mermaid
+flowchart TD
+    A{Who stopped?} -- "Codex" --> B[Claude takes over<br/>its role immediately]
+    A -- "Claude, during<br/>a review" --> C[Next provider in the<br/>order, such as Codex]
+    A -- "Claude, the<br/>coordinator" --> D["You run codex_takeover.sh"]
+    D --> E[Codex resumes from .omega/<br/>and does not review its own work]
+    A -- "Qwen, during<br/>a review" --> F[Next provider in the order;<br/>Qwen blocked this session]
+```
+
+## Performance
+
+### Measured
+
+Reviews from 28 to 30 November 2026, on one machine and a few private projects. This is what happened there, not a benchmark or a promise.
+
+**How often the reviewer sent work back** (105 recorded verdicts, Sonnet and Opus):
+
+```mermaid
+pie showData
+    title Review verdicts (measured)
+    "Approved" : 63
+    "Rejected, back to work" : 42
+```
+
+A rejection is not always a real bug, and one change can be rejected more than once.
+
+**Median review time**, by size of the prompt (plan + changes):
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+xychart-beta
+    title "Median seconds per review (measured)"
+    x-axis ["Sonnet S", "Opus S", "Sonnet M", "Opus M", "Sonnet L", "Opus L"]
+    y-axis "Seconds" 0 --> 100
+    bar [8, 30, 31, 79.5, 42, 94.5]
+```
+
+S: under 20 KB. M: 20 to 60 KB. L: over 60 KB. Runs per bar, left to right: 12, 4, 37, 36, 19, 14.
+
+| Reviewer | Runs | Median | 90th percentile |
+|---|---|---|---|
+| Sonnet | 68 | 31 s | 62 s |
+| Opus | 54 | 79.5 s | 162 s |
+
+All 122 timed runs are counted; 17 Sonnet runs have no recorded verdict. Parts are not assigned at random, so this does not compare review quality. There are no representative timings for Qwen, Fable or Codex yet.
+
+### Expected
+
+These charts are **estimates**. Example: a change split into 10 parts of equal size, 6 low risk, 3 ordinary and 1 high risk, each reviewed once.
+
+**Review cost**, where one Sonnet review = 1:
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+xychart-beta
+    title "Relative review cost, 10 parts (estimate)"
+    x-axis ["All Fable", "All Opus", "Routed, no Qwen", "Routed + Qwen"]
+    y-axis "Sonnet reviews" 0 --> 40
+    bar [40, 20, 11, 5]
+```
+
+Routed without Qwen: 9 Sonnet + 1 Opus. With Qwen: 6 Qwen + 3 Sonnet + 1 Opus. In this example routing costs **45% less than all Opus, or 75% less with Qwen**. Weights are Anthropic API list prices as of November 2026 (Sonnet 1, Opus 2, Fable 4, for both input and output) with the same tokens per review; Qwen counts as 0 API cost. Subscription limits work differently. If Qwen fails or is skipped, its parts fall back to a paid model.
+
+**Review time**, remote models only, using the measured 20 to 60 KB medians:
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+xychart-beta
+    title "Review minutes, 10 parts (estimate)"
+    x-axis ["All Opus, sequence", "Routed, sequence", "Routed, parallel"]
+    y-axis "Minutes" 0 --> 15
+    bar [13.3, 6.0, 1.3]
+```
+
+The parallel figure is the best case: independent parts, separate working folders and no rate limits. Reviewing everything with Opus in parallel would take about as long, but cost more. Qwen is left out: it is much slower and is meant for work nobody is waiting for.
+
+**Tokens used by repeated reviews:**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+xychart-beta
+    title "Cumulative review input (estimate)"
+    x-axis "Review rounds" [1, 2, 3, 4, 5]
+    y-axis "Thousand tokens" 0 --> 70
+    bar [13, 27, 40, 53, 66]
+```
+
+Based on the median measured prompt (46.5 KB, about 13,300 tokens at 3.5 bytes per token), constant in every round. Excludes output, reasoning and the tool's own system prompt. This is the price of reviewing one part; the round limit keeps it bounded.
+
+Reviews run outside the main chat, which gets back only a short verdict. Side tasks likewise return only their answer, so the files they read do not fill your conversation.
+
+## How to use it
+
+### It starts on its own
+
+Every new chat is told to use OMEGA-LOOP for **non-trivial** changes to a project. Questions, code explanations and one-line fixes stay fast and skip the plan. Chats that were already open when you installed don't see it.
+
+### Starting it manually
+
+To be sure the loop runs, type `/omega-loop` followed by what you want:
 
 ```text
 /omega-loop fix the VAT calculation when the discount exceeds 20%
@@ -128,13 +302,13 @@ Only change the sentence after `/omega-loop`. More examples:
 
 Then:
 
-1. The AI shows you the **plan**. Read it; if it's fine reply yes, otherwise tell it what to change.
+1. Read the **plan**. Reply yes, or say what to change.
 2. Wait: it writes, gets reviewed, verifies.
-3. It tells you what it did. The full summary is in `.omega/SUMMARY.md`.
+3. It tells you what it did. The full summary is in `.omega/SUMMARY.md`, and the routing choices are in `.omega/ledger/DECISIONS.log`.
 
 ### If Claude runs out of tokens mid-task
 
-From the terminal, in the project folder:
+From the terminal, in the project folder (Codex required):
 
 ```bash
 ~/.claude/omega/codex_takeover.sh
@@ -174,8 +348,8 @@ This file stays on your computer, outside the project. You can also enable it fo
 ## Security and privacy
 
 * Everything OMEGA-LOOP writes in your projects lives in `.omega/`, ignored by git.
-* Nothing is sent to services you don't already use: the reviewer is Claude or Codex, the same tools you installed.
-* The reviewer has read-only access (no tools for Claude, read-only sandbox for Codex).
+* Nothing is sent to services you don't already use: work goes to Claude, Codex or your local Qwen, the tools you installed. A Claude review sends the plan and the changes to Anthropic. A Codex review sends them to OpenAI, and Codex may also read the repository. A local Qwen review stays on your machine.
+* The reviewer has read-only access (no tools for Claude and Qwen, read-only sandbox for Codex).
 * If no reviewer responds, the outcome is **rejected**, never approved by mistake.
 * Don't put passwords or keys in the plan or in requests: they end up in the `.omega/` log.
 
@@ -189,13 +363,15 @@ Removes the files in `~/.claude/` and the startup hook. The `.omega/` folders in
 
 ## FAQ
 
-**Does it cost extra?** No, but every review round uses tokens (Claude's or Codex's), so one task consumes more than a normal request. The benefit is fewer errors found later.
+**Does it cost extra?** OMEGA-LOOP is free, but every Claude or Codex review uses your tokens, so a task consumes more than a request with no review. Routing limits that overhead, and a local Qwen can take part of it without API tokens.
 
-**Does it work without Codex?** Yes, it is the most common case. The reviewer is a separate Claude session.
+**Does it work without Codex?** Yes. The reviewer is a separate Claude session or, for low-risk parts, a local Qwen.
 
 **Can I use it on a project without git?** A git repository is required: the check works on the differences between before and after.
 
-**Is the reviewer really independent?** With Codex it is a different model; without Codex it is a fresh Claude session that has not seen the conversation, only the changes and the plan.
+**Is the reviewer really independent?** It is always a fresh session that has not seen the conversation. With Codex or Qwen it is also a different model family; a Claude reviewer may share some blind spots with a Claude writer.
+
+**Can I use Gemini or another model?** Not today. See [Which models do you have?](#which-models-do-you-have) for what is supported.
 
 **Where are the technical details?** In [docs/SPEC.md](docs/SPEC.md): states, files, verdict format, failover.
 
