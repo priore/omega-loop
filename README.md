@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.5.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.5.1 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -86,12 +86,12 @@ It is safe to re-run to update. Before changing Claude Code's settings it saves 
 
 The coordinator normally writes the code too. Every review starts in a fresh session with no memory of the build.
 
-Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434), Amazon Ergo through a local LiteLLM proxy, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
+Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434), Amazon Ergo directly on Bedrock, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
 
 <details>
 <summary>Setting up Ergo and Antigravity</summary>
 
-**Ergo.** Start the LiteLLM proxy from AWS's [Claude Code guide for Ergo](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0-coding-tools.html) (Bedrock key in `AWS_BEARER_TOKEN_BEDROCK`, port 4000). OMEGA-LOOP finds it when the proxy lists a model with "ergo" in its id. Other address or key: `OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN` (the proxy `master_key`).
+**Ergo.** Create an Amazon Bedrock API key ([AWS guide](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html)) with access to Ergo and export it as `AWS_BEARER_TOKEN_BEDROCK` in the shell that starts Claude Code. Nothing else to install: OMEGA-LOOP calls Bedrock directly. Optional: `OMEGA_ERGO_REGION` (default `us-west-2`), `OMEGA_ERGO_MODEL` (default `global.amazon.ergo-1.0`).
 
 **Antigravity.** Install `agy` and sign in once with an interactive `agy`: the login cannot be checked in advance, so an expired one shows up as a failed review (the next provider takes over). Choose the model with `OMEGA_AGY_MODEL` (`agy models` lists them). Google has not said whether calling `agy --print` from other tools is allowed under its terms: check before relying on it.
 
@@ -172,7 +172,7 @@ You normally never need these.
 | `OMEGA_AUDIT_RISK=low` | Declares a part low risk: required for Qwen to review it |
 | `OMEGA_AUDIT_RISK=normal` | Declares a part ordinary: with `low`, required for Ergo |
 | `OMEGA_DISABLED` | Providers switched off for this run only, for example `"ergo antigravity"` |
-| `OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN`, `OMEGA_ERGO_TIMEOUT` | Address and key of the Ergo proxy, time cap in seconds (default 900) |
+| `AWS_BEARER_TOKEN_BEDROCK`, `OMEGA_ERGO_REGION`, `OMEGA_ERGO_MODEL`, `OMEGA_ERGO_TIMEOUT` | Bedrock API key for Ergo, region (default `us-west-2`), model (default `global.amazon.ergo-1.0`), time cap in seconds (default 900) |
 | `OMEGA_AGY_MODEL`, `OMEGA_AGY_TIMEOUT` | Antigravity model and time cap in seconds (default 900) |
 | `OMEGA_QWEN_TIMEOUT` | Seconds allowed for a Qwen run (default 900) |
 | `OMEGA_QWEN_MAX_BYTES` | Replaces the prompt budget when the context is known |
@@ -394,9 +394,9 @@ This file stays on your computer, outside the project. You can also enable it fo
 ## Security and privacy
 
 * Everything OMEGA-LOOP writes in your projects lives in `.omega/`, ignored by git.
-* Nothing is sent to services you don't already use: work goes to Claude, Codex, Ergo, Antigravity or your local Qwen, the tools you installed and set up. A Claude review sends the plan and the changes to Anthropic. A Codex review sends them to OpenAI, and Codex may also read the repository. An Ergo review sends them to Amazon Bedrock through your proxy, an Antigravity review to Google. A local Qwen review stays on your machine. Switch off any provider you do not want with `/omega-providers disable <name>`.
+* Nothing is sent to services you don't already use: work goes to Claude, Codex, Ergo, Antigravity or your local Qwen, the tools you installed and set up. A Claude review sends the plan and the changes to Anthropic. A Codex review sends them to OpenAI, and Codex may also read the repository. An Ergo review sends them to Amazon Bedrock, an Antigravity review to Google. A local Qwen review stays on your machine. Switch off any provider you do not want with `/omega-providers disable <name>`.
 * The reviewer has read-only access (no tools for Claude, Qwen and Ergo, read-only sandbox for Codex; Antigravity runs from an empty folder and its answer is discarded if the repository changes).
-* At every session start, unless Ergo is switched off, the proxy key (`OMEGA_ERGO_TOKEN`) is sent to `OMEGA_ERGO_URL` (default `http://127.0.0.1:4000`) to check that the proxy is there; redirects and system proxies are not followed. If another program uses that port, switch Ergo off or change the address.
+* Your Bedrock key (`AWS_BEARER_TOKEN_BEDROCK`) is never written to disk and is sent only to Amazon Bedrock, when Ergo reviews (redirects are not followed).
 * Antigravity runs with your user's rights: the empty folder is not a sandbox, and changes it makes outside the repository are not detected.
 * If no reviewer responds, the outcome is **rejected**, never approved by mistake.
 * Don't put passwords or keys in the plan or in requests: they end up in the `.omega/` log.
@@ -419,7 +419,7 @@ Removes the files in `~/.claude/` (including `/omega-providers` and your provide
 
 **Is the reviewer really independent?** It is always a fresh session that has not seen the conversation. With Codex, Qwen, Ergo or Antigravity it is also a different model family; a Claude reviewer may share some blind spots with a Claude writer.
 
-**Can I use Gemini or another model?** Gemini, through the Antigravity CLI; Amazon Ergo through its proxy. Others not today. See [Which models do you have?](#which-models-do-you-have).
+**Can I use Gemini or another model?** Gemini, through the Antigravity CLI; Amazon Ergo with a Bedrock API key. Others not today. See [Which models do you have?](#which-models-do-you-have).
 
 **Where are the technical details?** In [docs/SPEC.md](docs/SPEC.md): states, files, verdict format, failover.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Removes OMEGA-LOOP from ~/.claude (hook included). Does not touch your repos or the .omega/ folders.
 set -eu
-python3 - <<'PY'
+python3 -I - <<'PY'
 import json, os
 p = os.path.expanduser("~/.claude/settings.json")
 if os.path.exists(p):

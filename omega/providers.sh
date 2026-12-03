@@ -4,7 +4,7 @@
 # For a single run use OMEGA_DISABLED="ergo antigravity" instead.
 set -eu
 F="${OMEGA_PROVIDERS_FILE:-$HOME/.claude/omega/providers.json}"  # same default as lib.sh and fallback_manager.py
-python3 - "$F" "$@" <<'PY'
+python3 -I - "$F" "$@" <<'PY'
 import fcntl, json, os, sys
 f, args = sys.argv[1], sys.argv[2:]
 names = ("codex", "qwen", "claude", "ergo", "antigravity")

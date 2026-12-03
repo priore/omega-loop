@@ -39,15 +39,9 @@ def codex_ok():
 # Both servers expose an Anthropic-compatible /v1/messages.
 OLLAMA, LMSTUDIO = "http://localhost:11434", "http://localhost:1234"
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a):
-        return None
-# local probes only: no env proxy and no redirect, so a header (the Ergo token) never leaves the given URL
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
-
-def get_json(url, headers=None):
+def get_json(url):
     try:
-        with _OPENER.open(urllib.request.Request(url, headers=headers or {}), timeout=2) as r:
+        with urllib.request.urlopen(url, timeout=2) as r:
             return json.load(r)
     except Exception:
         return None
@@ -103,24 +97,21 @@ def agy_ok():
         return False, "--version failed"
     return True, "ok"
 
-# Amazon Ergo through the local LiteLLM proxy AWS documents for Claude Code (Anthropic Messages in front of Bedrock)
-ERGO_URL, ERGO_CONTEXT = "http://127.0.0.1:4000", 1048568
+# Amazon Ergo straight from Bedrock's OpenAI-compatible endpoint with a Bedrock API key: no proxy, no SDK
+ERGO_MODEL = "global.amazon.ergo-1.0"
 
-def ergo_pick(models, url):
-    """models = proxy /v1/models. The first id naming ergo, or None (another service on the port lists none)."""
-    data = models.get("data") if isinstance(models, dict) else None  # any JSON service may answer on the port
-    for m in data if isinstance(data, list) else []:
-        i = m.get("id") if isinstance(m, dict) else None
-        if not isinstance(i, str): continue
-        # the id reaches a shell read and the ledger: plain model-id characters only
-        if "ergo" in i.lower() and re.fullmatch(r"[A-Za-z0-9._:/-]+", i):
-            return {"url": url, "model": i, "context": ERGO_CONTEXT}
-    return None
-
-def ergo_proxy():
-    url = os.environ.get("OMEGA_ERGO_URL") or ERGO_URL
-    token = os.environ.get("OMEGA_ERGO_TOKEN") or "sk-ergo-local"
-    return ergo_pick(get_json(url + "/v1/models", {"Authorization": "Bearer " + token}), url)
+def ergo_config():
+    """Ergo is available when a Bedrock API key is set. No network call (the key is never sent at detection),
+    and the key is never stored: audit.sh reads it from the environment at call time."""
+    if not os.environ.get("AWS_BEARER_TOKEN_BEDROCK"):
+        return None
+    region = os.environ.get("OMEGA_ERGO_REGION") or "us-west-2"
+    model = os.environ.get("OMEGA_ERGO_MODEL") or ERGO_MODEL
+    # both reach a URL, a shell read and the ledger: plain characters only
+    if not re.fullmatch(r"[a-z0-9-]+", region) or not re.fullmatch(r"[A-Za-z0-9._:/-]+", model):
+        print("[omega] WARNING: invalid OMEGA_ERGO_REGION or OMEGA_ERGO_MODEL: ergo not available", file=sys.stderr)
+        return None
+    return {"url": "https://bedrock-runtime.%s.amazonaws.com/openai/v1" % region, "model": model}
 
 def main_model():
     """Orchestrator model: OMEGA_MAIN_MODEL, else ~/.claude/settings.json 'model'."""
@@ -151,7 +142,7 @@ def main():
         "chatgpt_available": False,
         "antigravity_available": agy,
         "antigravity_detail": agy_why,
-        "ergo": None if "ergo" in off else ergo_proxy(),
+        "ergo": None if "ergo" in off else ergo_config(),
         "disabled": sorted(off),
         "main_model": mm,
         "qwen": qwen,

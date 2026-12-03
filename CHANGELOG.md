@@ -2,6 +2,14 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2026-12-03
+
+### Changed
+- Ergo no longer needs the LiteLLM proxy: it is called directly on Bedrock's OpenAI-compatible endpoint with the Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` (`OMEGA_ERGO_REGION`, `OMEGA_ERGO_MODEL`). Detection makes no network call, the prompt goes through a file (no command-line size limit), the key is sent only to a `bedrock-runtime.<region>.amazonaws.com` URL, redirects are not followed and a cut-off answer is rejected. Not yet verified with a live Bedrock call: the request follows AWS's documented OpenAI-compatible endpoint and parameters.
+
+### Removed
+- `OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN` and the proxy probe.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

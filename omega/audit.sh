@@ -5,8 +5,8 @@
 # If claude is exhausted, codex steps in.
 # Overrides (routing rule: audit-routing.md next to this script): OMEGA_AUDIT_ORDER="claude" | "qwen claude" ...,
 # OMEGA_AUDIT_MODEL=sonnet|opus|fable (claude provider), OMEGA_AUDIT_RISK=low (required to use Qwen: unset or any other value excludes it),
-# OMEGA_QWEN_TIMEOUT=seconds (default 900). Opt-in providers, only when named in the order: ergo (Amazon Ergo through
-# the local LiteLLM proxy, OMEGA_ERGO_URL / OMEGA_ERGO_TOKEN, needs OMEGA_AUDIT_RISK=low|normal) and antigravity
+# OMEGA_QWEN_TIMEOUT=seconds (default 900). Opt-in providers, only when named in the order: ergo (Amazon Ergo straight
+# from Bedrock, key in AWS_BEARER_TOKEN_BEDROCK, OMEGA_ERGO_REGION / OMEGA_ERGO_MODEL, needs OMEGA_AUDIT_RISK=low|normal) and antigravity
 # (agy CLI, OMEGA_AGY_MODEL, OMEGA_AGY_TIMEOUT=seconds, default 900). OMEGA_ERGO_TIMEOUT=seconds (default 900) caps ergo. One Qwen job at a time on the machine; after a Qwen failure
 # it is excluded for the rest of the session (OMEGA_QWEN_RETRY=1 lifts the block).
 set -u
@@ -16,13 +16,16 @@ reject() { echo "{\"verdict\":\"REJECTED\",\"critical_flaws\":[\"$1\"],\"require
 # nothing to review must never be approved
 [ -s .omega/drafts/latest.diff ] || reject "no diff to review: .omega/drafts/latest.diff is missing or empty" "run from the repo root and write the diff first"
 python3 "$O/skills/fallback_manager.py" >/dev/null
+# the Bedrock key is for Ergo only: after detection it leaves the environment, so no other provider (Codex, Claude,
+# Qwen, agy: agents or tools that a prompt injection in the diff could steer) can read it; run_ergo passes it back
+ERGO_KEY=${AWS_BEARER_TOKEN_BEDROCK:-}; unset AWS_BEARER_TOKEN_BEDROCK
 # private per-run files: the diff is read once, so the reviewed text and the logged hash cannot differ,
 # and concurrent audits do not overwrite each other
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/omega-audit.XXXXXX") || reject "cannot create a temporary folder" "check TMPDIR"
 trap 'rm -rf "$RUN"' EXIT
 cp .omega/drafts/latest.diff "$RUN/diff" && [ -s "$RUN/diff" ] || reject "diff copy failed or empty" "regenerate .omega/drafts/latest.diff"
 DIFF_HASH=$(git hash-object --no-filters "$RUN/diff")
-MODE=$(python3 -c 'import json;print(json.load(open(".omega/PROVIDER_STATE.json"))["mode"])')
+MODE=$(python3 -I -c 'import json;print(json.load(open(".omega/PROVIDER_STATE.json"))["mode"])')
 [ "${OMEGA_FORCE_FALLBACK:-0}" = 1 ] && MODE=CLAUDE_ISOLATED_FULL_STACK
 P="$(cat "$O/agents/adversary_prompt.md")
 
@@ -36,7 +39,7 @@ $(cat "$RUN/diff")"
 
 # extracts the last JSON object with a valid verdict from the provider answer (stdout only: stderr may echo
 # the prompt, and the diff in it can contain a verdict-looking object); exit 1 if none
-extract() { python3 -c '
+extract() { python3 -I -c '
 import sys,json
 t=sys.stdin.read(); d=json.JSONDecoder(); best=None; i=t.find("{")
 while i!=-1:
@@ -61,26 +64,59 @@ run_qwen() {
   qwen_blocked && { echo "qwen skipped: blocked for this session after: $(cat "$BLOCK")"; return $QWEN_SKIP; }
   local q; q=$(OMEGA_NOWRITE=1 python3 "$O/skills/fallback_manager.py") || return $QWEN_SKIP
   local url model
-  url=$(printf '%s' "$q" | python3 -c 'import json,sys;q=json.load(sys.stdin)["qwen"];print(q["url"] if q else "")')
+  url=$(printf '%s' "$q" | python3 -I -c 'import json,sys;q=json.load(sys.stdin)["qwen"];print(q["url"] if q else "")')
   [ -n "$url" ] || { echo "qwen skipped: not available"; return $QWEN_SKIP; }
   local max bytes ctx
-  ctx=$(printf '%s' "$q" | python3 -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["context"] or 0)')
-  max=$(printf '%s' "$q" | python3 -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["max_prompt_bytes"])')
+  ctx=$(printf '%s' "$q" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["context"] or 0)')
+  max=$(printf '%s' "$q" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["max_prompt_bytes"])')
   bytes=$(printf '%s' "$P" | wc -c | tr -d ' ')
   [ "$bytes" -le "$max" ] || { echo "qwen skipped: prompt $bytes bytes over budget $max"; return $QWEN_SKIP; }
-  model=$(printf '%s' "$q" | python3 -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["model"])')
+  model=$(printf '%s' "$q" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["model"])')
   echo " model=$model ctx=$ctx" > "$RUN/qwen.ctx"
   echo "[audit] qwen live context=$ctx budget=$max bytes, prompt=$bytes bytes" >&2
   ANTHROPIC_BASE_URL=$url ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$ctx qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$P" --bare --model "$model" --no-session-persistence --tools "" </dev/null
 }
 
-# Ergo answers through the same Claude Code harness as Qwen, pointed at the proxy; capped, so a stalled
-# proxy or Bedrock moves the audit to the next provider
+# Ergo: one Chat Completions call to Bedrock's OpenAI-compatible endpoint, text only (no tools), capped, so a
+# stalled call moves the audit to the next provider. The prompt goes through a file, never the command line (size
+# limit); the key comes from the environment, and no redirect is followed, so it only reaches the Bedrock URL.
+# Every python3 in these scripts runs with -I: the audited repository is the working directory, and a json.py
+# planted there must not replace the standard library (Bedrock key, verdict parsing).
+# Ergo always reasons and needs at least 8192 output tokens (AWS model card).
+ERGO_PY='import http.client,json,os,re,sys,urllib.request
+url, model, pf = sys.argv[1:4]
+# the key goes only to Bedrock: the URL from PROVIDER_STATE.json is checked again here (a local http seam only for tests)
+test = os.environ.get("OMEGA_ERGO_TEST_ENDPOINT") == "1" and re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/openai/v1", url)
+if not (test or re.fullmatch(r"https://bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com/openai/v1", url)): sys.exit("ergo: refused endpoint " + url[:80])
+if not re.fullmatch(r"[A-Za-z0-9._:/-]+", model): sys.exit("ergo: refused model name")
+k = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
+# a key with control characters would make http.client quote it in its error message, which reaches the ledger
+if not re.fullmatch(r"[\x21-\x7e]+", k): sys.exit("ergo: invalid AWS_BEARER_TOKEN_BEDROCK format")
+def fail(msg): sys.exit(msg.replace(k, "<redacted>")[:300])  # the exact key string is redacted, then the text is cut
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a): return None
+# env proxies only for https, where the header stays inside the TLS tunnel
+handlers = [NoRedirect] + ([urllib.request.ProxyHandler({})] if test else [])
+try:
+    body = json.dumps({"model": model, "messages": [{"role": "user", "content": open(pf, encoding="utf-8", errors="replace").read()}],
+                       "max_completion_tokens": 16384, "reasoning_effort": "medium"}).encode()
+    req = urllib.request.Request(url + "/chat/completions", body, {"Content-Type": "application/json",
+                                 "Authorization": "Bearer " + k})
+    with urllib.request.build_opener(*handlers).open(req, timeout=900) as r: d = json.load(r)
+    ch = d["choices"][0]; c = ch["message"]["content"]
+# an HTTP error logs only its code and reason, never the body (it could echo part of the request)
+except urllib.error.HTTPError as e: fail("ergo HTTP %d: %s" % (e.code, e.reason))
+except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as e: fail("ergo: %s: %s" % (type(e).__name__, e))
+# a cut-off answer (finish_reason length) is not a verdict
+if ch.get("finish_reason") != "stop" or not isinstance(c, str): fail("ergo: incomplete answer (finish_reason=%s)" % ch.get("finish_reason"))
+print(c)'
 run_ergo() {
-  local url model ctx
-  read -r url model ctx <<<"$ERGO"  # resolved once in the provider loop: the ledger names the same model
-  ANTHROPIC_BASE_URL=$url ANTHROPIC_AUTH_TOKEN="${OMEGA_ERGO_TOKEN:-sk-ergo-local}" ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$ctx \
-    capped_run "${OMEGA_ERGO_TIMEOUT:-900}" claude -p "$P" --bare --model "$model" --no-session-persistence --tools "" </dev/null >"$RUN/ergo.out" || return
+  local url model extra
+  read -r url model extra <<<"$ERGO"  # resolved once in the provider loop: the ledger names the same model
+  [ -z "$extra" ] || { echo "ergo: malformed PROVIDER_STATE.json entry" >&2; return 1; }
+  [ -n "$ERGO_KEY" ] || { echo "ergo: AWS_BEARER_TOKEN_BEDROCK not set" >&2; return 1; }
+  printf '%s' "$P" > "$RUN/ergo.prompt" || return 1
+  AWS_BEARER_TOKEN_BEDROCK=$ERGO_KEY capped_run "${OMEGA_ERGO_TIMEOUT:-900}" python3 -I -c "$ERGO_PY" "$url" "$model" "$RUN/ergo.prompt" </dev/null >"$RUN/ergo.out" || return
   cat "$RUN/ergo.out"
 }
 
@@ -128,7 +164,7 @@ paths = set(); tree(b".omega", paths)
 for p in sorted(paths): out.update(p + b"\0" + h(p) + b"\n")
 state(os.getcwd().encode(), set())
 print(out.hexdigest())'
-repo_state() { capped_run 300 python3 -c "$REPO_STATE_PY" </dev/null >"$RUN/state" && cat "$RUN/state"; }
+repo_state() { capped_run 300 python3 -I -c "$REPO_STATE_PY" </dev/null >"$RUN/state" && cat "$RUN/state"; }
 run_antigravity() {
   local t="${OMEGA_AGY_TIMEOUT:-900}" before after rc
   [[ "$t" =~ ^[1-9][0-9]{0,5}$ ]] || t=900
@@ -142,7 +178,7 @@ run_antigravity() {
   after=$(repo_state) && [ "$after" = "$before" ] || { echo "antigravity changed the repository: answer discarded" >&2
     echo "$(date +%FT%T) audit it=$IT antigravity changed the repository during the run: answer discarded, inspect the work tree" >> .omega/ledger/DECISIONS.log; return 1; }
   [ $rc = 0 ] || { echo "antigravity exit=$rc" >&2; return $rc; }
-  python3 -c 'import json,sys
+  python3 -I -c 'import json,sys
 d=json.loads(sys.stdin.read() or "{}")
 if d.get("status")!="SUCCESS": sys.exit(1)
 print(d.get("response",""))' < "$RUN/agy.out"
@@ -165,7 +201,11 @@ for prov in $ORDER; do
   # Ergo is weaker than Sonnet on long, intricate work in public tests: never the reviewer of a high-risk chunk
   [ "$prov" = ergo ] && case "${OMEGA_AUDIT_RISK:-}" in low|normal) false ;; *) true ;; esac && { echo "[audit] ergo excluded: chunk not declared OMEGA_AUDIT_RISK=low or normal" >&2
     echo "$(date +%FT%T) audit it=$IT ergo excluded: chunk not declared OMEGA_AUDIT_RISK=low or normal" >> .omega/ledger/DECISIONS.log; continue; }
-  [ "$prov" = ergo ] && { ERGO=$(python3 -c 'import json;e=json.load(open(".omega/PROVIDER_STATE.json")).get("ergo");print(e["url"],e["model"],e["context"]) if e else None'); [ -n "$ERGO" ] || { echo "[audit] ergo skipped: proxy not available" >&2; continue; }; }
+  [ "$prov" = ergo ] && { ERGO=$(python3 -I -c 'import json,re
+e=json.load(open(".omega/PROVIDER_STATE.json")).get("ergo")
+# both fields go to a shell read and the ledger: a tampered state file yields nothing
+ok=isinstance(e,dict) and all(isinstance(e.get(f),str) and re.fullmatch(r"[A-Za-z0-9._:/-]+",e[f]) for f in ("url","model"))
+print(e["url"],e["model"]) if ok else None' 2>/dev/null); [ -n "$ERGO" ] || { echo "[audit] ergo skipped: not configured (AWS_BEARER_TOKEN_BEDROCK not set) or invalid state entry" >&2; continue; }; }
   [ "$prov" = codex ] && ! command -v codex >/dev/null && continue
   # the model name reaches the command line and the ledger: plain model-id characters only
   [ "$prov" = antigravity ] && [ -n "${OMEGA_AGY_MODEL:-}" ] && ! [[ "$OMEGA_AGY_MODEL" =~ ^[A-Za-z0-9._:/-]+$ ]] && { echo "[audit] antigravity skipped: invalid OMEGA_AGY_MODEL" >&2
@@ -184,7 +224,7 @@ for prov in $ORDER; do
       antigravity) M="${OMEGA_AGY_MODEL:-default}" ;;
       *) M=$prov ;;
     esac
-    echo "$(date +%FT%T) audit it=$IT provider=$prov model=$M verdict=$(printf '%s' "$V" | python3 -c 'import json,sys;print(json.load(sys.stdin)["verdict"])') diff=$DIFF_HASH bytes=$BYTES secs=$((SECONDS-START))$([ $prov = qwen ] && sed "s/ model=[^ ]*//" "$RUN/qwen.ctx" 2>/dev/null)" >> .omega/ledger/DECISIONS.log
+    echo "$(date +%FT%T) audit it=$IT provider=$prov model=$M verdict=$(printf '%s' "$V" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["verdict"])') diff=$DIFF_HASH bytes=$BYTES secs=$((SECONDS-START))$([ $prov = qwen ] && sed "s/ model=[^ ]*//" "$RUN/qwen.ctx" 2>/dev/null)" >> .omega/ledger/DECISIONS.log
     qwen_history ok
     echo "$V"; exit 0
   fi

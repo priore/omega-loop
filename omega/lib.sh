@@ -9,7 +9,7 @@ provider_disabled() {
   # any whitespace separates names, as in fallback_manager.disabled()
   case " $(printf '%s' "${OMEGA_DISABLED:-}" | LC_ALL=C tr '[:space:]' ' ') " in *" $1 "*) return 0 ;; esac
   [ -f "$PROVIDERS_FILE" ] || return 1
-  python3 -c 'import json,sys
+  python3 -I -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1])).get("disabled",[])
     assert isinstance(d,list) and all(isinstance(n,str) for n in d), "\"disabled\" is not a list of names"

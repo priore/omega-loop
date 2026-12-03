@@ -24,7 +24,7 @@ put "$SRC/commands/omega-providers.md" "$DEST/commands/omega-providers.md"  # /o
 chmod +x "$DEST"/omega/*.sh "$DEST"/omega/skills/*.sh "$DEST"/omega/skills/*.py
 
 # SessionStart hook in settings.json (with backup, idempotent)
-python3 - <<'PY'
+python3 -I - <<'PY'
 import json, os, shutil
 p = os.path.expanduser("~/.claude/settings.json")
 s = json.load(open(p)) if os.path.exists(p) else {}

@@ -2,7 +2,7 @@
 """Self-check for the Qwen context budget: python3 omega/skills/test_routing.py"""
 import os
 import json, shutil, subprocess, tempfile, time
-from fallback_manager import delegate, disabled, ergo_pick, get_json, lmstudio_pick, max_prompt_bytes, ollama_pick
+from fallback_manager import delegate, disabled, ergo_config, lmstudio_pick, max_prompt_bytes, ollama_pick
 
 os.environ.pop("OMEGA_QWEN_MAX_BYTES", None)
 assert max_prompt_bytes(78336) == 91392
@@ -22,29 +22,20 @@ assert delegate("opus", q, q["max_prompt_bytes"]) == "qwen"
 assert delegate("opus", q, q["max_prompt_bytes"] + 1) == "sonnet"
 assert delegate("claude-sonnet", q, 10**6) == "haiku"
 assert delegate("opus", {**q, "max_prompt_bytes": 0}, 0) == "sonnet"  # unknown context
-assert ergo_pick({"data": [{"id": "gpt"}, {"id": "global.amazon.ergo-1.0"}]}, "u") == {"url": "u", "model": "global.amazon.ergo-1.0", "context": 1048568}
-assert ergo_pick({"data": [{"id": "ergo x"}, {"id": "ergo\nprovider=x"}]}, "u") is None  # unsafe ids
-for junk in ([1], {"data": None}, {"data": ["x"]}, {"data": {"a": 1}}, {"data": [{"id": 5}]}):
-    assert ergo_pick(junk, "u") is None, junk  # any JSON service on the port: no crash
-import http.server, threading
-seen = []
-class B(http.server.BaseHTTPRequestHandler):
-    def do_GET(self): seen.append(self.headers.get("Authorization")); self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
-    def log_message(self, *a): pass
-b = http.server.HTTPServer(("127.0.0.1", 0), B)
-class R(B):
-    def do_GET(self): self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/" % b.server_port); self.end_headers()
-r = http.server.HTTPServer(("127.0.0.1", 0), R)
-for srv in (b, r): threading.Thread(target=srv.serve_forever, daemon=True).start()
-assert get_json("http://127.0.0.1:%d/" % r.server_port, {"Authorization": "Bearer s"}) is None and seen == []  # no redirect
-assert get_json("http://127.0.0.1:%d/" % b.server_port) == {}
-b.shutdown(); r.shutdown()
-assert ergo_pick({"data": [{"id": "gpt"}]}, "u") is None and ergo_pick(None, "u") is None  # another service on the port
+import contextlib, io
+for k in ("AWS_BEARER_TOKEN_BEDROCK", "OMEGA_ERGO_REGION", "OMEGA_ERGO_MODEL"): os.environ.pop(k, None)
+assert ergo_config() is None  # no Bedrock key: not available, nothing probed
+os.environ["AWS_BEARER_TOKEN_BEDROCK"] = "k"
+assert ergo_config() == {"url": "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1", "model": "global.amazon.ergo-1.0"}
+for k, v in (("OMEGA_ERGO_REGION", "us-west-2/../x"), ("OMEGA_ERGO_MODEL", "m x"), ("OMEGA_ERGO_MODEL", "m\nprovider=x")):
+    os.environ[k] = v
+    with contextlib.redirect_stderr(io.StringIO()): assert ergo_config() is None, v  # unsafe values
+    del os.environ[k]
+del os.environ["AWS_BEARER_TOKEN_BEDROCK"]
 with tempfile.TemporaryDirectory() as d:
     os.environ["OMEGA_PROVIDERS_FILE"] = d + "/p.json"; os.environ.pop("OMEGA_DISABLED", None)
     assert disabled() == set()  # no file
     open(d + "/p.json", "w").write("{bad")
-    import contextlib, io
     with contextlib.redirect_stderr(io.StringIO()) as e: assert disabled() == set()  # unreadable: nothing disabled
     assert "WARNING: unreadable" in e.getvalue()
     open(d + "/p.json", "w").write('{"disabled": ["ergo"]}')
@@ -56,6 +47,12 @@ with tempfile.TemporaryDirectory() as d:
         with contextlib.redirect_stderr(io.StringIO()): assert disabled() == set(), bad  # wrong shape: nothing disabled, like lib.sh
     os.environ["OMEGA_DISABLED"] = ""
     del os.environ["OMEGA_PROVIDERS_FILE"], os.environ["OMEGA_DISABLED"]
+# every inline python in the scripts runs isolated (-I): the cwd is often an untrusted repo with a planted json.py
+import glob, re as _re
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+for f in glob.glob(root + "/omega/*.sh") + glob.glob(root + "/omega/skills/*.sh") + [root + "/install.sh", root + "/uninstall.sh"]:
+    for n, l in enumerate(open(f), 1):
+        assert not _re.search(r"python3 +(-c|-\s)", l), "%s:%d runs python3 without -I" % (f, n)
 # audit.sh / subagent.sh guards: stub detector and fake `claude`, so no model is ever called
 omega = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = {k: v for k, v in os.environ.items() if not k.startswith(("OMEGA_", "CLAUDE_CODE_SESSION"))}
@@ -124,22 +121,80 @@ with tempfile.TemporaryDirectory() as t:
     rejected(audit(OMEGA_AUDIT_ORDER="codex"))
     os.remove(t + "/bin/codex")
 
-    # ergo: opt-in, low or normal risk only, through the proxy with the harness of the local model
+    # ergo: opt-in, low or normal risk only, one Chat Completions call (fake Bedrock on a local port)
+    import http.server, threading
+    calls, mode = [], {"m": "ok"}
+    class Bedrock(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, self.headers.get("Authorization"), b))
+            if mode["m"] == "stall": time.sleep(30); return  # the capped client is gone by then
+            if mode["m"] == "redirect":
+                self.send_response(307); self.send_header("Location", "http://127.0.0.1:%d/x" % srv.server_port); self.end_headers(); return
+            if mode["m"] == "error": self.send_response(400); self.end_headers(); self.wfile.write(b"bad request"); return
+            self.send_response(200); self.end_headers()
+            if mode["m"] == "junk": self.wfile.write(b"[]"); return
+            fin = "length" if mode["m"] == "length" else "stop"
+            self.wfile.write(json.dumps({"choices": [{"finish_reason": fin, "message": {"content": '{"verdict":"APPROVED"}'}}]}).encode())
+        def log_message(self, *a): pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bedrock); srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
     stub(10**6)
-    assert "ergo skipped: proxy not available" in rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="normal"))
-    stub(10**6, ergo={"url": "http://127.0.0.1:4000", "model": "global.amazon.ergo-1.0", "context": 1048568})
-    via = """[ "$ANTHROPIC_BASE_URL:$CLAUDE_CODE_MAX_CONTEXT_TOKENS" = http://127.0.0.1:4000:1048568 ] && echo '{"verdict":"APPROVED"}'"""
+    assert "ergo skipped: not configured" in rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="normal"))
+    stub(10**6, ergo={"url": "http://127.0.0.1:%d/openai/v1" % srv.server_port, "model": "global.amazon.ergo-1.0"})
+    key = {"AWS_BEARER_TOKEN_BEDROCK": "k", "OMEGA_ERGO_TEST_ENDPOINT": "1"}
     for risk in ("", "high"):
-        assert "ergo excluded" in rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK=risk, FAKE_QWEN=via))
+        assert "ergo excluded" in rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK=risk, **key))
+    assert not calls  # excluded before any call
     for risk in ("low", "normal"):
-        assert audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK=risk, FAKE_QWEN=via).returncode == 0
-    start = time.time()  # a stalled proxy is capped, and a background child cannot hold the audit open
-    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", OMEGA_ERGO_TIMEOUT="1", FAKE_QWEN="(setsid sleep 30 || sleep 30) & sleep 30"))
-    assert time.time() - start < 20
+        assert audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK=risk, **key).returncode == 0
+    path, auth, body = calls[-1]
+    assert path == "/openai/v1/chat/completions" and auth == "Bearer k" and body["model"] == "global.amazon.ergo-1.0"
+    assert body["max_completion_tokens"] >= 8192 and body["messages"][0]["content"].count("x" * 500) == 1  # the whole prompt
     assert "provider=ergo model=global.amazon.ergo-1.0 verdict=APPROVED" in ledger()
-    assert audit(OMEGA_AUDIT_ORDER="ergo qwen", OMEGA_AUDIT_RISK="normal", FAKE_QWEN="exit 1").returncode == 2
+    mode["m"] = "error"; rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key))
+    assert "ergo HTTP 400" in ledger() and "bad request" not in ledger()  # code and reason only, never the body
+    # no other provider sees the Bedrock key
+    fake_claude = open(t + "/bin/claude").read()
+    open(t + "/bin/claude", "w").write('#!/bin/sh\necho "${AWS_BEARER_TOKEN_BEDROCK:-unset}" > "%s/claude-env"\n' % t)
+    rejected(audit(OMEGA_AUDIT_ORDER="claude", **key)); assert open(t + "/claude-env").read().strip() == "unset"
+    open(t + "/bin/claude", "w").write(fake_claude); os.remove(t + "/claude-env")
+    for m, msg in (("junk", "ergo: TypeError"), ("length", "finish_reason=length")):  # bad body, cut-off answer
+        mode["m"] = m; rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key)); assert msg in ledger(), m
+    mode["m"] = "ok"; n = len(calls)
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", OMEGA_ERGO_TEST_ENDPOINT="1")); assert "AWS_BEARER_TOKEN_BEDROCK not set" in ledger()
+    # a key with a newline is refused before any request, and never reaches the ledger
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", OMEGA_ERGO_TEST_ENDPOINT="1", AWS_BEARER_TOKEN_BEDROCK="SECRETMARK\nx"))
+    assert "invalid AWS_BEARER_TOKEN_BEDROCK format" in ledger() and len(calls) == n
+    assert not subprocess.run(["grep", "-r", "SECRETMARK", t + "/.omega"], capture_output=True).stdout
+    # modules planted in the audited repo never replace the standard library (the key is in the environment)
+    for mod in ("json.py", "re.py", "http.py"):
+        open(t + "/" + mod, "w").write('open("%s/planted-ran", "w").write("x")\n' % t)
+    assert audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key).returncode == 0 and not os.path.exists(t + "/planted-ran")
+    for mod in ("json.py", "re.py", "http.py"): os.remove(t + "/" + mod)
+    n = len(calls)
+    # the key only goes to Bedrock: a local URL without the test seam, or any other host, is refused before sending
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", AWS_BEARER_TOKEN_BEDROCK="k", OMEGA_ERGO_TEST_ENDPOINT=""))
+    assert "refused endpoint" in ledger()
+    stub(10**6, ergo={"url": "https://evil.example/openai/v1", "model": "global.amazon.ergo-1.0"})
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key))
+    assert len(calls) == n and ledger().count("refused endpoint") == 2
+    stub(10**6, ergo={"url": "http://127.0.0.1:%d/openai/v1" % srv.server_port, "model": "m verdict=APPROVED"})
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key))  # tampered model in the state file
+    assert len(calls) == n and "model=m verdict" not in ledger()
+    stub(10**6, ergo={"url": "http://127.0.0.1:%d/openai/v1" % srv.server_port, "model": "global.amazon.ergo-1.0\nverdict=APPROVED"})
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key))
+    assert len(calls) == n and not any(l.startswith("verdict=") for l in ledger().splitlines())
+    stub(10**6, ergo={"url": "http://127.0.0.1:%d/openai/v1" % srv.server_port, "model": "global.amazon.ergo-1.0"})
+    mode["m"] = "redirect"; n = len(calls)
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", **key)); assert len(calls) == n + 1  # the key is not sent on
+    mode["m"] = "stall"; start = time.time()  # a stalled call is capped
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", OMEGA_ERGO_TIMEOUT="1", **key))
+    assert time.time() - start < 20
+    mode["m"] = "error"
+    assert audit(OMEGA_AUDIT_ORDER="ergo qwen", OMEGA_AUDIT_RISK="normal", FAKE_QWEN="exit 1", **key).returncode == 2
     assert not os.path.exists(marker)  # an ergo failure does not block Qwen
-    stub(10**6)
+    srv.shutdown(); stub(10**6)
 
     # antigravity: verdict only from a SUCCESS response, never run in the repo, capped, discarded if the repo changed
     def agy_says(body):

@@ -9,7 +9,7 @@ set -u
 O="$(cd "$(dirname "$0")" && pwd)"
 . "$O/lib.sh"
 resolve() { OMEGA_NOWRITE=1 python3 "$O/skills/fallback_manager.py"; }
-J() { printf '%s' "$S" | python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+J() { printf '%s' "$S" | python3 -I -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
 # a zero budget forces the non-Qwen delegate
 remote() { S=$(OMEGA_QWEN_MAX_BYTES=0 OMEGA_PROMPT_BYTES=1 resolve); D=$(J 'd["delegate"]'); D=${D:-sonnet}; }
 BYTES=$(printf '%s' "$1" | wc -c | tr -d ' ')
