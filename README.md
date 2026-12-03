@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.5.1 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.5.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -88,16 +88,42 @@ The coordinator normally writes the code too. Every review starts in a fresh ses
 
 Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434), Amazon Ergo directly on Bedrock, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
 
-<details>
-<summary>Setting up Ergo and Antigravity</summary>
+### Keys and sign-in for each model
 
-**Ergo.** Create an Amazon Bedrock API key ([AWS guide](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html)) with access to Ergo and export it as `AWS_BEARER_TOKEN_BEDROCK` in the shell that starts Claude Code. Nothing else to install: OMEGA-LOOP calls Bedrock directly. Optional: `OMEGA_ERGO_REGION` (default `us-west-2`), `OMEGA_ERGO_MODEL` (default `global.amazon.ergo-1.0`).
+Only Claude is required. Set up the others when you want them; each is picked up at the next session.
 
-**Antigravity.** Install `agy` and sign in once with an interactive `agy`: the login cannot be checked in advance, so an expired one shows up as a failed review (the next provider takes over). Choose the model with `OMEGA_AGY_MODEL` (`agy models` lists them). Google has not said whether calling `agy --print` from other tools is allowed under its terms: check before relying on it.
+**Claude (required).**
+1. Run `claude` in a terminal (or open the Claude Code extension) and sign in with your Claude subscription (Pro, Max, Team) or an Anthropic Console account.
+2. To switch account later, type `/login` in Claude Code.
+3. Alternative: create an API key at [console.anthropic.com](https://console.anthropic.com) → *API Keys* and export it as `ANTHROPIC_API_KEY`.
 
-Both run only when the coordinator names them in the order, never by default.
+**Local Qwen (no key, free).**
+1. Install [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.com).
+2. Download a model whose name contains "qwen" (in LM Studio from the search tab; in Ollama with `ollama pull <qwen model>`).
+3. Start the server: in LM Studio, *Developer* → *Start Server* (port 1234); Ollama serves on port 11434 by itself.
 
-</details>
+**Codex (OpenAI).**
+1. Install the [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`).
+2. Run `codex login` and sign in with your ChatGPT account (Plus, Pro, Team), or use an OpenAI API key from [platform.openai.com](https://platform.openai.com) → *API keys* as the Codex documentation describes.
+
+**Amazon Ergo (Bedrock API key).**
+1. In the [AWS console](https://console.aws.amazon.com/bedrock), open Amazon Bedrock → *API keys* and generate a key ([AWS guide](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html)). Choose an expiry; copy the key, it is shown only once.
+2. The key's identity needs `bedrock:InvokeModel` on the Ergo inference profiles (`global.amazon.ergo-1.0` or `us.amazon.ergo-1.0`). If the console asks you to enable access to Ergo, do it first.
+3. Add `export AWS_BEARER_TOKEN_BEDROCK=<your key>` to your shell profile (for example `~/.zshrc`) and open a new terminal.
+4. Optional: `OMEGA_ERGO_REGION` (default `us-west-2`), `OMEGA_ERGO_MODEL` (default `global.amazon.ergo-1.0`).
+
+Nothing else to install: OMEGA-LOOP calls Bedrock directly, and the key is passed only to the Ergo call.
+
+**Google Antigravity (Google account).**
+1. Install the [Antigravity CLI](https://antigravity.google/docs/cli/headless) (`agy`).
+2. Run `agy` once interactively and sign in with your Google account. The login cannot be checked in advance, so an expired one shows up as a failed review (the next provider takes over).
+3. Optional: choose the model with `OMEGA_AGY_MODEL` (`agy models` lists them).
+
+Google has not said whether calling `agy --print` from other tools is allowed under its terms: check before relying on it.
+
+> **VS Code on macOS:** apps opened from the Dock do not read `~/.zshrc`. Start VS Code from a terminal (`code .`) so Claude Code sees variables such as `AWS_BEARER_TOKEN_BEDROCK`.
+
+Ergo and Antigravity run only when the coordinator names them in the order, never by default.
 
 ## Adaptive model routing
 

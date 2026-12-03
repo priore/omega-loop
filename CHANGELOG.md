@@ -2,21 +2,16 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [1.5.1] - 2026-12-03
-
-### Changed
-- Ergo no longer needs the LiteLLM proxy: it is called directly on Bedrock's OpenAI-compatible endpoint with the Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` (`OMEGA_ERGO_REGION`, `OMEGA_ERGO_MODEL`). Detection makes no network call, the prompt goes through a file (no command-line size limit), the key is sent only to a `bedrock-runtime.<region>.amazonaws.com` URL, redirects are not followed and a cut-off answer is rejected. Not yet verified with a live Bedrock call: the request follows AWS's documented OpenAI-compatible endpoint and parameters.
-
-### Removed
-- `OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN` and the proxy probe.
-
 ## [1.5.0] - 2026-12-03
 
 ### Added
-- `ergo` auditor: Amazon Ergo 1.0 through the local LiteLLM proxy from AWS's Claude Code guide (`OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN`, capped at `OMEGA_ERGO_TIMEOUT`, default 900 s), detected from the proxy's model list. Runs only for chunks declared `OMEGA_AUDIT_RISK=low` or `normal`, never for high risk.
+- `ergo` auditor: Amazon Ergo 1.0 called directly on Bedrock's OpenAI-compatible endpoint with the Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` (`OMEGA_ERGO_REGION`, `OMEGA_ERGO_MODEL`, capped at `OMEGA_ERGO_TIMEOUT`, default 900 s); no proxy or extra tool. Available when the key is set (detection makes no network call). The prompt goes through a file, the key is sent only to a `bedrock-runtime.<region>.amazonaws.com` URL and to no other provider, redirects are not followed and a cut-off answer is rejected. Runs only for chunks declared `OMEGA_AUDIT_RISK=low` or `normal`, never for high risk. Not yet verified with a live Bedrock call: the request follows AWS's documented OpenAI-compatible endpoint and parameters.
 - `antigravity` auditor: Google Antigravity CLI (`agy -p`, JSON output, `OMEGA_AGY_MODEL`). It runs from an empty private folder inside a git work tree, its process group is killed at `OMEGA_AGY_TIMEOUT` (default 900 s), and its answer is discarded if files, commits, refs, the index, git config or hooks, or `.omega/` changed during the run (a capped check that runs no code planted in the repo; a failed check counts as a change). Interrupting the audit kills it too; a child that detaches from its process group is not killed. A non-zero exit is a failure even with a successful answer.
 - Provider switches: `/omega-providers list | disable | enable <name...>` and `~/.claude/omega/providers.sh`, stored in `~/.claude/omega/providers.json` (kept by updates), plus `OMEGA_DISABLED` for a single run. Audits skip switched-off providers and log it, delegated tasks go remote when Qwen is off, and Codex off means Claude-only mode.
 - `PROVIDER_STATE.json` reports `ergo`, `antigravity_available` and `disabled`.
+
+### Security
+- Every inline Python in the scripts runs isolated (`python3 -I`): a `json.py` planted in the audited repository can no longer replace the standard library (read keys, forge a verdict).
 
 ### Changed
 - `codex_takeover.sh` audits with `claude ergo antigravity qwen` (Codex still excluded).
