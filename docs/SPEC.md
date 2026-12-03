@@ -7,7 +7,7 @@ Status: **installed globally** (user level, all projects). This document is the 
 OMEGA-LOOP turns **Claude Code** into the kernel orchestrator of a plan → build → adversarial audit → verify → commit loop, combining:
 
 * **Persistent state (`.omega/`)**: a small finite state machine plus an append-only ledger, so a session (or a different provider) can resume exactly where the work stopped.
-* **Provider auto-detection and failover**: Claude Code and OpenAI Codex back each other up. Detection runs on every session, so enabling Codex later needs no configuration.
+* **Provider auto-detection and failover**: Claude Code and OpenAI Codex back each other up; Amazon Ergo and Google Antigravity CLI are optional extra auditors. Detection runs on every session, so enabling a provider later needs no configuration. Any provider can be switched off (`/omega-providers`).
 * **Executable guardrails**: per-extension validator scripts run before the adversarial review.
 * **Zero self-grading**: whoever wrote the diff never reviews it.
 
@@ -18,7 +18,7 @@ OMEGA-LOOP turns **Claude Code** into the kernel orchestrator of a plan → buil
 | Orchestrator / kernel | Claude Code (main session) | Codex via `codex_takeover.sh` (manual, from terminal) | Owns state machine, terminal, git. |
 | Architect | Codex (`architect_prompt.md`) | Claude, architect persona | Design and invariants only, no code. |
 | Builder | Claude Code | Codex (`codex exec --full-auto`) | Minimal atomic edits. |
-| Adversarial auditor | Chosen per chunk (`audit-routing.md`): Qwen, Sonnet, Opus, Fable, Codex | Next provider in the order | Sees only plan + diff; never the build conversation. Never the builder. |
+| Adversarial auditor | Chosen per chunk (`audit-routing.md`): Qwen, Sonnet, Opus, Fable, Codex, Ergo, Antigravity | Next provider in the order | Sees only plan + diff; never the build conversation. Never the builder. |
 
 Notes on what is real:
 * ChatGPT has no CLI, so it is not an automated provider; its Architect role goes to Codex or to the Claude persona.
@@ -36,7 +36,10 @@ Notes on what is real:
 * Every audit that reaches Qwen is appended to `~/.claude/omega/state/qwen.runs.log`, used to size later chunks.
 * Context budget: one third of the loaded context at about 3.5 bytes per token (`OMEGA_QWEN_MAX_BYTES` overrides; unknown context = Qwen skipped). `audit.sh` skips Qwen for oversized prompts.
 * Qwen absent: Sonnet instead; Haiku if the orchestrator is already Sonnet.
-* Default audit order, when not overridden: `codex qwen claude` (hybrid) or `qwen claude codex`.
+* Default audit order, when not overridden: `codex qwen claude` (hybrid) or `qwen claude codex`. `ergo` and `antigravity` run only when named in `OMEGA_AUDIT_ORDER`.
+* Ergo: Amazon Ergo 1.0 through a local LiteLLM proxy (`OMEGA_ERGO_URL`, default `http://127.0.0.1:4000`; `OMEGA_ERGO_TOKEN` = proxy `master_key`), detected from the proxy's `/v1/models`, called as `claude -p --bare --tools ""` like Qwen, with its process group killed at `OMEGA_ERGO_TIMEOUT` (default 900 s) or when the audit is interrupted. Only for chunks declared `OMEGA_AUDIT_RISK=low` or `normal`.
+* Antigravity: `agy -p <prompt> --output-format json`, answer from `response` when `status` is `SUCCESS`. Runs in an empty private folder, inside a git work tree only, with its process group killed at `OMEGA_AGY_TIMEOUT` (default 900 s); the answer is discarded if the git dir (everything except the object store: HEAD and its branch, refs, index, config, hooks, info/, submodule git dirs; linked worktrees use the common dir), tracked or untracked files, submodule work trees or anything under `.omega/` changed during the run; other git-ignored paths are not checked. The check runs no git command that could execute planted code (no status or diff; `core.fsmonitor` off), reads paths with lstat (symlinks by target, FIFOs and devices by type, never opened), and is capped at 300 s: a failed or timed-out check counts as a change. The group is also killed if audit.sh itself is SIGKILLed. A descendant that detaches from the process group (setsid) is not killed, and agy can write outside the repository with the user's rights: known limits. A non-zero exit is a failure even with a `SUCCESS` answer. `OMEGA_AGY_MODEL` selects the model.
+* Switched-off providers: `~/.claude/omega/providers.json` (`{"disabled": [...]}`, written by `providers.sh` / `/omega-providers`, kept by `install.sh`) plus `OMEGA_DISABLED` for one run. `audit.sh` skips them and logs it; `subagent.sh` goes remote when Qwen is off; detection reports them in `PROVIDER_STATE.json` `disabled`, and Codex off means `CLAUDE_ISOLATED_FULL_STACK`. An unreadable file, or a `disabled` that is not a list of names, disables nothing (warning on stderr) and `providers.sh` refuses to rewrite it. `providers.sh` holds a lock while it updates the file.
 
 ### Failover (token exhaustion or any provider error)
 
@@ -52,6 +55,7 @@ Global install (never committed to a project):
 ```text
 ~/.claude/
 ├── settings.json                 # SessionStart hook
+├── commands/omega-providers.md   # /omega-providers: list, disable or enable providers
 ├── skills/omega-loop/SKILL.md    # /omega-loop entry point
 └── omega/
     ├── session_start.sh          # hook: detects providers, injects OMEGA context into every new chat
@@ -61,6 +65,8 @@ Global install (never committed to a project):
     ├── audit-routing.md          # how the orchestrator picks the auditor
     ├── codex_takeover.sh         # resume the loop with Codex when Claude is out of tokens
     ├── projects.json             # per-project settings, kept outside the repos
+    ├── providers.sh              # list | disable | enable providers
+    ├── providers.json            # providers switched off on this machine
     ├── agents/                   # adversary_prompt.md, architect_prompt.md
     └── skills/                   # fallback_manager.py, validate.sh, *_validator.*
 ```
@@ -137,7 +143,7 @@ Known trade-off: the Swift rules are strict and may flag legitimate code in proj
 4. `APPROVED` → log and continue.
 5. A verdict covers only the diff it reviewed (its hash is in the ledger as `diff=`). Every later change must be audited again before commit. The hash is taken from the same private copy of the diff that the auditor receives. A split audit is checked chunk by chunk, with pathspecs that cover every changed file.
 
-The Claude and Qwen auditors have no tools: they judge only the plan and the diff. Codex may also read the repository, read-only; its answer is taken from its last-message file. Its rules: reject violations of the invariants and project rules quoted in the plan, hunt race conditions, null/edge cases, leaks and missing disposal, and ignore comments that claim safety.
+The Claude, Qwen and Ergo auditors have no tools: they judge only the plan and the diff. Antigravity gets no repository: it runs from an empty folder. Codex may also read the repository, read-only; its answer is taken from its last-message file. Its rules: reject violations of the invariants and project rules quoted in the plan, hunt race conditions, null/edge cases, leaks and missing disposal, and ignore comments that claim safety.
 
 ### Phase 4: Verification and commit
 1. `STATE` = `VERIFICATION`; run the proof commands from `PLAN.md`.

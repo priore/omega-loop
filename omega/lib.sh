@@ -3,6 +3,47 @@
 STATE_DIR="${OMEGA_STATE_DIR:-$HOME/.claude/omega/state}"
 SID="${CLAUDE_CODE_SESSION_ID:-nosession}"
 BLOCK="$STATE_DIR/qwen.blocked.${SID//\//_}"
+# Providers switched off by the user: providers.json (machine-wide, see providers.sh) plus OMEGA_DISABLED (this run)
+PROVIDERS_FILE="${OMEGA_PROVIDERS_FILE:-$HOME/.claude/omega/providers.json}"
+provider_disabled() {
+  # any whitespace separates names, as in fallback_manager.disabled()
+  case " $(printf '%s' "${OMEGA_DISABLED:-}" | LC_ALL=C tr '[:space:]' ' ') " in *" $1 "*) return 0 ;; esac
+  [ -f "$PROVIDERS_FILE" ] || return 1
+  python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1])).get("disabled",[])
+    assert isinstance(d,list) and all(isinstance(n,str) for n in d), "\"disabled\" is not a list of names"
+except Exception as e: print("[omega] WARNING: unreadable %s (%s): no provider disabled" % (sys.argv[1], e), file=sys.stderr); sys.exit(1)
+sys.exit(sys.argv[2] not in d)' "$PROVIDERS_FILE" "$1"
+}
+
+# capped_run <seconds> <command...>: runs the command in its own process group and SIGKILLs the whole group
+# at the cap, at the end, if the wrapper is interrupted and if the calling script ($$, not a subshell) dies
+# (a plain kill of audit.sh reaches neither its $(...) subshells nor this wrapper). Exit: the command's status, 124 on timeout, 130 if
+# interrupted. Callers must send stdout to a file, not a pipe: a descendant that left the group could keep a pipe
+# open past the cap.
+# shortcut: a descendant that calls setsid/setpgrp leaves the group and survives the kill; upgrade to an OS
+# sandbox (sandbox-exec / bwrap) if a provider is seen doing it.
+capped_run() {
+  local secs="$1"; shift
+  [[ "$secs" =~ ^[1-9][0-9]{0,5}$ ]] || secs=900
+  perl -MPOSIX -e '
+    $t = shift; $owner = shift;
+    # signals stay blocked until $p is known, so the handler can never miss the group it must kill
+    $m = POSIX::SigSet->new(SIGINT, SIGTERM, SIGHUP); sigprocmask(SIG_BLOCK, $m);
+    $SIG{$_} = sub { kill "KILL", -$p; exit 130 } for qw(INT TERM HUP);
+    $p = fork // die;
+    unless ($p) { setpgrp(0, 0); $SIG{$_} = "DEFAULT" for qw(INT TERM HUP); sigprocmask(SIG_UNBLOCK, $m); exec @ARGV; exit 127 }
+    setpgrp($p, $p);
+    $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 }; alarm $t;
+    sigprocmask(SIG_UNBLOCK, $m);
+    until (waitpid($p, WNOHANG) == $p) {
+      unless (kill 0, $owner) { kill "KILL", -$p; exit 130 }
+      select(undef, undef, undef, 0.5);
+    }
+    $st = $?; kill "KILL", -$p;
+    exit($st & 127 ? 1 : $st >> 8)' "$secs" "$$" "$@"
+}
 # qwen_run exit codes that are not Qwen failures
 QWEN_BUSY=75
 QWEN_SKIP=90

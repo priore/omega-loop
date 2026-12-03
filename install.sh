@@ -6,7 +6,7 @@ DEST="$HOME/.claude"
 command -v python3 >/dev/null || { echo "python3 is required." >&2; exit 1; }
 command -v claude  >/dev/null || echo "Warning: 'claude' not found in PATH (Claude Code is required)."
 
-mkdir -p "$DEST/omega" "$DEST/skills/omega-loop"
+mkdir -p "$DEST/omega" "$DEST/skills/omega-loop" "$DEST/commands"
 # does not overwrite projects.json (the user's local settings)
 [ -f "$DEST/omega/projects.json" ] && KEEP=$(cat "$DEST/omega/projects.json") || KEEP=""
 # replace files by rename, never in place: bash reads a running script incrementally, and another
@@ -20,6 +20,7 @@ rm -f "$DEST/omega/projects.example.json"
 rm -rf "$DEST/omega/skills/__pycache__"
 if [ -n "$KEEP" ]; then printf '%s\n' "$KEEP" > "$DEST/omega/projects.json"; else echo '{}' > "$DEST/omega/projects.json"; fi
 put "$SRC/skill/SKILL.md" "$DEST/skills/omega-loop/SKILL.md"
+put "$SRC/commands/omega-providers.md" "$DEST/commands/omega-providers.md"  # /omega-providers; providers.json itself is never touched
 chmod +x "$DEST"/omega/*.sh "$DEST"/omega/skills/*.sh "$DEST"/omega/skills/*.py
 
 # SessionStart hook in settings.json (with backup, idempotent)
@@ -48,3 +49,5 @@ touch "$G"; grep -qx '.omega/' "$G" || echo '.omega/' >> "$G"
 
 echo "OMEGA-LOOP v$(cat "$SRC/VERSION") installed. Open a NEW Claude Code chat and type: /omega-loop <what you want to do>"
 command -v codex >/dev/null && echo "Codex detected: hybrid mode active." || echo "Codex not detected: running Claude-only (it will be picked up automatically if you install it)."
+command -v agy >/dev/null && echo "Antigravity CLI detected: available as the 'antigravity' auditor (sign in once with an interactive 'agy')."
+echo "Switch providers on or off with /omega-providers (or ~/.claude/omega/providers.sh)."

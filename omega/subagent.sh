@@ -16,6 +16,10 @@ BYTES=$(printf '%s' "$1" | wc -c | tr -d ' ')
 S=$(OMEGA_PROMPT_BYTES=$BYTES resolve)
 D=$(J 'd["delegate"]')
 D=${D:-sonnet}  # detection failed
+if [ "$D" = qwen ] && provider_disabled qwen; then
+  echo "[subagent] qwen disabled by the user, using the remote delegate" >&2
+  remote
+fi
 if [ "$D" = qwen ] && qwen_blocked; then
   echo "[subagent] qwen blocked for this session, using the remote delegate" >&2
   remote

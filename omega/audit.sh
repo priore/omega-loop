@@ -5,7 +5,9 @@
 # If claude is exhausted, codex steps in.
 # Overrides (routing rule: audit-routing.md next to this script): OMEGA_AUDIT_ORDER="claude" | "qwen claude" ...,
 # OMEGA_AUDIT_MODEL=sonnet|opus|fable (claude provider), OMEGA_AUDIT_RISK=low (required to use Qwen: unset or any other value excludes it),
-# OMEGA_QWEN_TIMEOUT=seconds (default 900). One Qwen job at a time on the machine; after a Qwen failure
+# OMEGA_QWEN_TIMEOUT=seconds (default 900). Opt-in providers, only when named in the order: ergo (Amazon Ergo through
+# the local LiteLLM proxy, OMEGA_ERGO_URL / OMEGA_ERGO_TOKEN, needs OMEGA_AUDIT_RISK=low|normal) and antigravity
+# (agy CLI, OMEGA_AGY_MODEL, OMEGA_AGY_TIMEOUT=seconds, default 900). OMEGA_ERGO_TIMEOUT=seconds (default 900) caps ergo. One Qwen job at a time on the machine; after a Qwen failure
 # it is excluded for the rest of the session (OMEGA_QWEN_RETRY=1 lifts the block).
 set -u
 O="$(cd "$(dirname "$0")" && pwd)"; IT="${1:-1}"
@@ -72,6 +74,80 @@ run_qwen() {
   ANTHROPIC_BASE_URL=$url ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$ctx qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$P" --bare --model "$model" --no-session-persistence --tools "" </dev/null
 }
 
+# Ergo answers through the same Claude Code harness as Qwen, pointed at the proxy; capped, so a stalled
+# proxy or Bedrock moves the audit to the next provider
+run_ergo() {
+  local url model ctx
+  read -r url model ctx <<<"$ERGO"  # resolved once in the provider loop: the ledger names the same model
+  ANTHROPIC_BASE_URL=$url ANTHROPIC_AUTH_TOKEN="${OMEGA_ERGO_TOKEN:-sk-ergo-local}" ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$ctx \
+    capped_run "${OMEGA_ERGO_TIMEOUT:-900}" claude -p "$P" --bare --model "$model" --no-session-persistence --tools "" </dev/null >"$RUN/ergo.out" || return
+  cat "$RUN/ergo.out"
+}
+
+# agy is an agent that may edit its workspace in headless mode and is known to hang (upstream issue #318):
+# it runs in an empty private folder under a hard cap, and its answer is discarded if the repo changed anyway.
+# The check covers the whole git dir except the object store (HEAD and its branch, refs, index, config, hooks,
+# info/, objects/info, submodule git dirs), every tracked and untracked file, submodule work trees, and the OMEGA
+# files the verdict depends on. Other git-ignored paths (build output, dependencies) are out of scope. It runs no
+# git command that could execute code planted in the repo (no status or diff: filters, external diff, textconv;
+# fsmonitor off), reads every path with lstat (a symlink is recorded by its target name, a FIFO or device by its
+# type, never opened) and is capped: a check that fails or times out counts as a change.
+REPO_STATE_PY='import hashlib,os,stat,subprocess,sys
+out = hashlib.sha256()
+def git(cwd, *a): return subprocess.run(["git","-c","core.fsmonitor=false",*a],cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL).stdout
+def h(p):
+    try: s = os.lstat(p)
+    except OSError as e: return b"missing:%d" % e.errno
+    if stat.S_ISLNK(s.st_mode): return b"link:" + os.readlink(p)
+    if not stat.S_ISREG(s.st_mode): return b"type:%o" % stat.S_IFMT(s.st_mode)
+    try: f = os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    except OSError as e: return b"unreadable:%d" % e.errno
+    x = hashlib.sha256()
+    with f:
+        for c in iter(lambda: f.read(1 << 20), b""): x.update(c)
+    return x.hexdigest().encode()
+def tree(r, paths):
+    paths.add(r)
+    for d, dirs, files in os.walk(r):  # does not follow symlinks
+        if os.path.basename(d) == b"objects": dirs[:] = [n for n in dirs if n == b"info"]; files = []  # object store: too large, immutable
+        paths.update(os.path.join(d, n) for n in dirs + files)
+def state(w, seen):
+    w = os.path.realpath(w)
+    if w in seen: return
+    seen.add(w); out.update(b"repo " + w + b"\n")
+    for a in (("rev-parse","HEAD"),("for-each-ref",),("ls-files","-s")): out.update(git(w, *a))
+    paths = set(os.path.join(w, p) for p in filter(None, git(w,"ls-files","-z","-c","-o","--exclude-standard").split(b"\0")))
+    for g in ("--git-common-dir", "--git-dir"):
+        tree(os.path.join(w, git(w, "rev-parse", g).strip()), paths)
+    for p in sorted(paths): out.update(p + b"\0" + h(p) + b"\n")
+    for line in git(w, "ls-files", "-s", "-z").split(b"\0"):  # submodules: their own work tree and HEAD
+        if line.startswith(b"160000 "):
+            sub = os.path.join(w, line.split(b"\t", 1)[1])
+            if os.path.exists(os.path.join(sub, b".git")): state(sub, seen)
+paths = set(); tree(b".omega", paths)
+for p in sorted(paths): out.update(p + b"\0" + h(p) + b"\n")
+state(os.getcwd().encode(), set())
+print(out.hexdigest())'
+repo_state() { capped_run 300 python3 -c "$REPO_STATE_PY" </dev/null >"$RUN/state" && cat "$RUN/state"; }
+run_antigravity() {
+  local t="${OMEGA_AGY_TIMEOUT:-900}" before after rc
+  [[ "$t" =~ ^[1-9][0-9]{0,5}$ ]] || t=900
+  # outside a work tree the change check would compare two empty states: fail closed
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "antigravity skipped: not inside a git work tree" >&2; return 1; }
+  mkdir "$RUN/agy" || return 1
+  before=$(repo_state) || { echo "antigravity skipped: repository state check failed" >&2; return 1; }
+  (cd "$RUN/agy" && capped_run "$t" agy -p "$P" --output-format json --print-timeout "${t}s" ${OMEGA_AGY_MODEL:+--model "$OMEGA_AGY_MODEL"} </dev/null >"$RUN/agy.out")
+  rc=$?
+  # written to the ledger here too: if the audit was told to stop meanwhile, its own failure line is never written
+  after=$(repo_state) && [ "$after" = "$before" ] || { echo "antigravity changed the repository: answer discarded" >&2
+    echo "$(date +%FT%T) audit it=$IT antigravity changed the repository during the run: answer discarded, inspect the work tree" >> .omega/ledger/DECISIONS.log; return 1; }
+  [ $rc = 0 ] || { echo "antigravity exit=$rc" >&2; return $rc; }
+  python3 -c 'import json,sys
+d=json.loads(sys.stdin.read() or "{}")
+if d.get("status")!="SUCCESS": sys.exit(1)
+print(d.get("response",""))' < "$RUN/agy.out"
+}
+
 qwen_history() {
   [ "$prov" = qwen ] && [ -f "$RUN/qwen.ctx" ] && [ "${RC:-0}" != $QWEN_BUSY ] && [ "${RC:-0}" != $QWEN_SKIP ] || return 0
   mkdir -p "$STATE_DIR" && echo "$(date +%FT%T)$(cat "$RUN/qwen.ctx") bytes=$BYTES secs=$((SECONDS-START)) $1" >> "$STATE_DIR/qwen.runs.log"
@@ -81,17 +157,34 @@ if [ "$MODE" = HYBRID_MULTI_MODEL ]; then ORDER="codex qwen claude"; else ORDER=
 ORDER=${OMEGA_AUDIT_ORDER:-$ORDER}
 BYTES=$(printf '%s' "$P" | wc -c | tr -d ' ')
 for prov in $ORDER; do
-  case "$prov" in codex|qwen|claude) ;; *) echo "[audit] unknown provider '$prov', ignored" >&2; continue ;; esac
+  case "$prov" in codex|qwen|claude|ergo|antigravity) ;; *) echo "[audit] unknown provider '$prov', ignored" >&2; continue ;; esac
   [ "$prov" = qwen ] && [ "${OMEGA_AUDIT_RISK:-}" != low ] && { echo "[audit] qwen excluded: chunk not declared OMEGA_AUDIT_RISK=low" >&2
     echo "$(date +%FT%T) audit it=$IT qwen excluded: chunk not declared OMEGA_AUDIT_RISK=low" >> .omega/ledger/DECISIONS.log; continue; }
+  provider_disabled "$prov" && { echo "[audit] $prov disabled by the user (providers.json / OMEGA_DISABLED)" >&2
+    echo "$(date +%FT%T) audit it=$IT $prov skipped: disabled by the user" >> .omega/ledger/DECISIONS.log; continue; }
+  # Ergo is weaker than Sonnet on long, intricate work in public tests: never the reviewer of a high-risk chunk
+  [ "$prov" = ergo ] && case "${OMEGA_AUDIT_RISK:-}" in low|normal) false ;; *) true ;; esac && { echo "[audit] ergo excluded: chunk not declared OMEGA_AUDIT_RISK=low or normal" >&2
+    echo "$(date +%FT%T) audit it=$IT ergo excluded: chunk not declared OMEGA_AUDIT_RISK=low or normal" >> .omega/ledger/DECISIONS.log; continue; }
+  [ "$prov" = ergo ] && { ERGO=$(python3 -c 'import json;e=json.load(open(".omega/PROVIDER_STATE.json")).get("ergo");print(e["url"],e["model"],e["context"]) if e else None'); [ -n "$ERGO" ] || { echo "[audit] ergo skipped: proxy not available" >&2; continue; }; }
   [ "$prov" = codex ] && ! command -v codex >/dev/null && continue
+  # the model name reaches the command line and the ledger: plain model-id characters only
+  [ "$prov" = antigravity ] && [ -n "${OMEGA_AGY_MODEL:-}" ] && ! [[ "$OMEGA_AGY_MODEL" =~ ^[A-Za-z0-9._:/-]+$ ]] && { echo "[audit] antigravity skipped: invalid OMEGA_AGY_MODEL" >&2
+    echo "$(date +%FT%T) audit it=$IT antigravity skipped: invalid OMEGA_AGY_MODEL" >> .omega/ledger/DECISIONS.log; continue; }
+  [ "$prov" = antigravity ] && ! command -v agy >/dev/null && { echo "[audit] antigravity skipped: agy not found" >&2; continue; }
   echo "[audit] provider=$prov" >&2
   START=$SECONDS
   ERR="$RUN/err"
   OUT=$(run_$prov 2>"$ERR"); RC=$?
   [ $prov = qwen ] && grep "^\[" "$ERR" >&2  # surface our own messages
   if [ $RC = 0 ] && V=$(printf '%s' "$OUT" | extract); then
-    echo "$(date +%FT%T) audit it=$IT provider=$prov model=$([ $prov = claude ] && echo "${OMEGA_AUDIT_MODEL:-default}" || echo $prov) verdict=$(printf '%s' "$V" | python3 -c 'import json,sys;print(json.load(sys.stdin)["verdict"])') diff=$DIFF_HASH bytes=$BYTES secs=$((SECONDS-START))$([ $prov = qwen ] && sed "s/ model=[^ ]*//" "$RUN/qwen.ctx" 2>/dev/null)" >> .omega/ledger/DECISIONS.log
+    # bash 3.2 (macOS) misparses a case statement inside $(...): resolve the model name first
+    case $prov in
+      claude) M="${OMEGA_AUDIT_MODEL:-default}" ;;
+      ergo) M=$(echo "$ERGO" | cut -d" " -f2) ;;
+      antigravity) M="${OMEGA_AGY_MODEL:-default}" ;;
+      *) M=$prov ;;
+    esac
+    echo "$(date +%FT%T) audit it=$IT provider=$prov model=$M verdict=$(printf '%s' "$V" | python3 -c 'import json,sys;print(json.load(sys.stdin)["verdict"])') diff=$DIFF_HASH bytes=$BYTES secs=$((SECONDS-START))$([ $prov = qwen ] && sed "s/ model=[^ ]*//" "$RUN/qwen.ctx" 2>/dev/null)" >> .omega/ledger/DECISIONS.log
     qwen_history ok
     echo "$V"; exit 0
   fi

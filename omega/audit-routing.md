@@ -10,6 +10,8 @@ The coordinator (the session model) decides this on its own, per audit chunk, wi
 | `opus` | high | fast | very good | security, subtle or hard-to-get-right code |
 | `fable` | highest | fast | best | the few chunks where a missed flaw is very expensive: large or intricate security-critical design, a disputed or repeatedly rejected verdict, final gate before an irreversible release |
 | `codex` | other vendor's quota | fast | independent vendor | optional second opinion on a risky chunk, or fallback when Claude is out of tokens |
+| `ergo` | low (Bedrock list price $1 / $3 per million input / output tokens; it writes many output tokens) | fast | independent vendor (Amazon); in public tests below Sonnet, weak on long intricate work, follows instructions slightly worse than Sonnet | first remote reviewer for low-risk chunks, cheap second opinion or fallback for ordinary ones, very large chunks (1M context). Never high risk |
+| `antigravity` | Google quota (Gemini) | fast, but may hang (capped) | independent vendor | second opinion on a risky chunk next to opus / fable, or fallback after codex |
 
 ## Factors to weigh
 1. **Risk**: what does a missed flaw cost? Auth, crypto, TLS, certificates, signatures, parsing untrusted data, concurrency, data loss and migrations are high risk.
@@ -18,10 +20,21 @@ The coordinator (the session model) decides this on its own, per audit chunk, wi
 4. **Tokens**: how much budget is left in this session or plan? When it is tight, move more low-risk work to Qwen and reserve opus / fable for high risk. When it is plentiful and time matters, prefer remote.
 5. **Qwen right now**: is it loaded, idle, and has it behaved in this session? Estimate its duration from `~/.claude/omega/state/qwen.runs.log`.
 
+Recommended orders, capability first:
+
+| Chunk | Order |
+|---|---|
+| low risk | `qwen ergo claude codex` (`OMEGA_AUDIT_RISK=low`, `OMEGA_AUDIT_MODEL=sonnet`) |
+| ordinary | `claude ergo codex antigravity` (`OMEGA_AUDIT_RISK=normal`, `OMEGA_AUDIT_MODEL=sonnet`) |
+| high risk | `claude` with `opus` / `fable`, then a second opinion in a separate run: `codex` or `antigravity` |
+
 Split a mixed diff by risk (`git diff -- <paths>`) so only the risky part pays for opus / fable, and independent low-risk chunks can go to Qwen while the rest runs remotely.
 
 ## Hard limits (not negotiable)
-- High-risk chunks are never approved by Qwen alone.
+- High-risk chunks are never approved by Qwen alone. Ergo never reviews them: `audit.sh` runs it only with `OMEGA_AUDIT_RISK=low` or `normal`.
+- Antigravity (`agy`) is an agent that may edit its workspace in headless mode and has a known hang (upstream issue #318): `audit.sh` runs it from an empty private folder, kills its process group at `OMEGA_AGY_TIMEOUT` (default 900 s), runs it only inside a git work tree, and discards its answer if the repository changed during the run. Limit: a child process that detaches itself from that group is not killed and could still write after the check. The empty folder is not a sandbox: agy runs with your user's rights and can write outside the repository ($HOME, `~/.gitconfig`, `~/.claude`); those changes are not detected. Its login cannot be checked in advance: sign in once with an interactive `agy`.
+- Ergo goes through a local LiteLLM proxy that you start (AWS's Claude Code setup). Not running, or listing no model with "ergo" in its id: skipped. Detection sends `OMEGA_ERGO_TOKEN` to `OMEGA_ERGO_URL` (default `http://127.0.0.1:4000`) at every session start unless Ergo is disabled: if another service uses that port, disable Ergo or set `OMEGA_ERGO_URL`.
+- Providers switched off by the user (`/omega-providers`, `providers.json`, `OMEGA_DISABLED`) are skipped, whatever the order: route around them.
 - One Qwen job at a time, across all sessions: parallel slots share one context pool and one GPU. `audit.sh` and `subagent.sh` enforce it with a machine-wide lock: a busy Qwen is skipped. They also treat LM Studio `generating` (any client, through `lms ps`) as busy. A job process that detached into its own session would keep the lock until it exits. If the wrapper itself is killed, a watchdog kills the job. For Ollama, which reports no busy state, any other open connection to port 11434 counts as busy (needs `lsof`).
 - Server off or no Qwen model: go remote, do not wait. Model downloaded but not loaded (idle unload): its context is unknown, so the scripts skip it. For a low-risk, non-blocking chunk, load it first (`lms load <model> --ttl 3600 -y`), then re-run detection to read the real loaded context. If something is blocking, go remote.
 - If Qwen errors, times out or returns nothing usable, the scripts exclude it for the rest of the session and move on (audit: next provider in the order, so keep `claude` after `qwen`). If it hangs, do not wait for the timeout: kill the `claude --bare` process, which counts as a failure (so does interrupting the job). A skip (unavailable, over budget, busy) does not block it. `OMEGA_QWEN_RETRY=1` lifts the block: use it only when the cause is fixed.
@@ -49,6 +62,8 @@ Always set the order explicitly (without it the default is `codex qwen claude`, 
     OMEGA_AUDIT_ORDER="claude codex" OMEGA_AUDIT_MODEL=sonnet ~/.claude/omega/audit.sh <it>        # or opus, fable
     OMEGA_AUDIT_ORDER="codex" ~/.claude/omega/audit.sh <it>                                        # second opinion
 
+- Ergo needs `OMEGA_AUDIT_RISK=low` or `normal`; `OMEGA_ERGO_URL` (default `http://127.0.0.1:4000`) and `OMEGA_ERGO_TOKEN` (the proxy `master_key`, default `sk-ergo-local`) point at the proxy.
+- Antigravity: `OMEGA_AGY_MODEL` picks the model (`agy models` lists them), `OMEGA_AGY_TIMEOUT` caps the run.
 - Qwen runs only with `OMEGA_AUDIT_RISK=low`, your explicit statement that the chunk is not high risk. Without it the script skips Qwen, whatever the order (default order included).
 - On macOS prefix long or local runs with `caffeinate -i`: machine sleep stretches a run by hours.
 - `OMEGA_AUDIT_MODEL` applies to the `claude` provider, also when it is the fallback: set it to what the chunk deserves.

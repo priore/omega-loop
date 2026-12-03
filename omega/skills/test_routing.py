@@ -2,7 +2,7 @@
 """Self-check for the Qwen context budget: python3 omega/skills/test_routing.py"""
 import os
 import json, shutil, subprocess, tempfile, time
-from fallback_manager import delegate, lmstudio_pick, max_prompt_bytes, ollama_pick
+from fallback_manager import delegate, disabled, ergo_pick, get_json, lmstudio_pick, max_prompt_bytes, ollama_pick
 
 os.environ.pop("OMEGA_QWEN_MAX_BYTES", None)
 assert max_prompt_bytes(78336) == 91392
@@ -22,24 +22,59 @@ assert delegate("opus", q, q["max_prompt_bytes"]) == "qwen"
 assert delegate("opus", q, q["max_prompt_bytes"] + 1) == "sonnet"
 assert delegate("claude-sonnet", q, 10**6) == "haiku"
 assert delegate("opus", {**q, "max_prompt_bytes": 0}, 0) == "sonnet"  # unknown context
+assert ergo_pick({"data": [{"id": "gpt"}, {"id": "global.amazon.ergo-1.0"}]}, "u") == {"url": "u", "model": "global.amazon.ergo-1.0", "context": 1048568}
+assert ergo_pick({"data": [{"id": "ergo x"}, {"id": "ergo\nprovider=x"}]}, "u") is None  # unsafe ids
+for junk in ([1], {"data": None}, {"data": ["x"]}, {"data": {"a": 1}}, {"data": [{"id": 5}]}):
+    assert ergo_pick(junk, "u") is None, junk  # any JSON service on the port: no crash
+import http.server, threading
+seen = []
+class B(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): seen.append(self.headers.get("Authorization")); self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+    def log_message(self, *a): pass
+b = http.server.HTTPServer(("127.0.0.1", 0), B)
+class R(B):
+    def do_GET(self): self.send_response(302); self.send_header("Location", "http://127.0.0.1:%d/" % b.server_port); self.end_headers()
+r = http.server.HTTPServer(("127.0.0.1", 0), R)
+for srv in (b, r): threading.Thread(target=srv.serve_forever, daemon=True).start()
+assert get_json("http://127.0.0.1:%d/" % r.server_port, {"Authorization": "Bearer s"}) is None and seen == []  # no redirect
+assert get_json("http://127.0.0.1:%d/" % b.server_port) == {}
+b.shutdown(); r.shutdown()
+assert ergo_pick({"data": [{"id": "gpt"}]}, "u") is None and ergo_pick(None, "u") is None  # another service on the port
+with tempfile.TemporaryDirectory() as d:
+    os.environ["OMEGA_PROVIDERS_FILE"] = d + "/p.json"; os.environ.pop("OMEGA_DISABLED", None)
+    assert disabled() == set()  # no file
+    open(d + "/p.json", "w").write("{bad")
+    import contextlib, io
+    with contextlib.redirect_stderr(io.StringIO()) as e: assert disabled() == set()  # unreadable: nothing disabled
+    assert "WARNING: unreadable" in e.getvalue()
+    open(d + "/p.json", "w").write('{"disabled": ["ergo"]}')
+    os.environ["OMEGA_DISABLED"] = "qwen\tcodex"
+    assert disabled() == {"ergo", "qwen", "codex"}
+    os.environ.pop("OMEGA_DISABLED")
+    for bad in ('{"disabled": "qwen claude"}', '{"disabled": null}', '{"disabled": [1]}'):
+        open(d + "/p.json", "w").write(bad)
+        with contextlib.redirect_stderr(io.StringIO()): assert disabled() == set(), bad  # wrong shape: nothing disabled, like lib.sh
+    os.environ["OMEGA_DISABLED"] = ""
+    del os.environ["OMEGA_PROVIDERS_FILE"], os.environ["OMEGA_DISABLED"]
 # audit.sh / subagent.sh guards: stub detector and fake `claude`, so no model is ever called
 omega = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = {k: v for k, v in os.environ.items() if not k.startswith(("OMEGA_", "CLAUDE_CODE_SESSION"))}
 with tempfile.TemporaryDirectory() as t:
     shutil.copytree(omega, t + "/o")
-    def stub(budget, context=8000):
+    def stub(budget, context=8000, ergo=None):
         q = {"url": "http://127.0.0.1:1", "model": "q", "context": context, "max_prompt_bytes": budget}
         open(t + "/o/skills/fallback_manager.py", "w").write(
-            "import json,os\nq=%r\nfits=int(os.environ.get('OMEGA_PROMPT_BYTES') or 0)<=int(os.environ.get('OMEGA_QWEN_MAX_BYTES') or q['max_prompt_bytes'])\n"
-            "s=json.dumps({'mode':'HYBRID_MULTI_MODEL','qwen':q,'delegate':'qwen' if fits else 'sonnet'})\n"
-            "if not os.environ.get('OMEGA_NOWRITE'): open('.omega/PROVIDER_STATE.json','w').write(s)\nprint(s)\n" % q)
+            "import json,os\nq=%r\nergo=%r\nfits=int(os.environ.get('OMEGA_PROMPT_BYTES') or 0)<=int(os.environ.get('OMEGA_QWEN_MAX_BYTES') or q['max_prompt_bytes'])\n"
+            "s=json.dumps({'mode':'HYBRID_MULTI_MODEL','qwen':q,'ergo':ergo,'delegate':'qwen' if fits else 'sonnet'})\n"
+            "if not os.environ.get('OMEGA_NOWRITE'): open('.omega/PROVIDER_STATE.json','w').write(s)\nprint(s)\n" % (q, ergo))
     os.makedirs(t + "/bin"); os.makedirs(t + "/.omega/drafts"); os.makedirs(t + "/.omega/ledger")
     # fake claude: the local call (--bare) obeys FAKE_QWEN, the remote one always answers
     open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) echo remote-answer;; esac\n')
     open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n')
     os.chmod(t + "/bin/claude", 0o755); os.chmod(t + "/bin/lms", 0o755)
     open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
-    env0 = {**BASE, "PATH": t + "/bin:" + BASE["PATH"], "OMEGA_STATE_DIR": t + "/state", "CLAUDE_CODE_SESSION_ID": "s1"}
+    pfile = t + "/providers.json"  # never the user's real switches
+    env0 = {**BASE, "PATH": t + "/bin:" + BASE["PATH"], "OMEGA_STATE_DIR": t + "/state", "CLAUDE_CODE_SESSION_ID": "s1", "OMEGA_PROVIDERS_FILE": pfile}
     marker = t + "/state/qwen.blocked.s1"
     ledger = lambda: open(t + "/.omega/ledger/DECISIONS.log").read()
     def run(args, **env):
@@ -89,6 +124,122 @@ with tempfile.TemporaryDirectory() as t:
     rejected(audit(OMEGA_AUDIT_ORDER="codex"))
     os.remove(t + "/bin/codex")
 
+    # ergo: opt-in, low or normal risk only, through the proxy with the harness of the local model
+    stub(10**6)
+    assert "ergo skipped: proxy not available" in rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="normal"))
+    stub(10**6, ergo={"url": "http://127.0.0.1:4000", "model": "global.amazon.ergo-1.0", "context": 1048568})
+    via = """[ "$ANTHROPIC_BASE_URL:$CLAUDE_CODE_MAX_CONTEXT_TOKENS" = http://127.0.0.1:4000:1048568 ] && echo '{"verdict":"APPROVED"}'"""
+    for risk in ("", "high"):
+        assert "ergo excluded" in rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK=risk, FAKE_QWEN=via))
+    for risk in ("low", "normal"):
+        assert audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK=risk, FAKE_QWEN=via).returncode == 0
+    start = time.time()  # a stalled proxy is capped, and a background child cannot hold the audit open
+    rejected(audit(OMEGA_AUDIT_ORDER="ergo", OMEGA_AUDIT_RISK="low", OMEGA_ERGO_TIMEOUT="1", FAKE_QWEN="(setsid sleep 30 || sleep 30) & sleep 30"))
+    assert time.time() - start < 20
+    assert "provider=ergo model=global.amazon.ergo-1.0 verdict=APPROVED" in ledger()
+    assert audit(OMEGA_AUDIT_ORDER="ergo qwen", OMEGA_AUDIT_RISK="normal", FAKE_QWEN="exit 1").returncode == 2
+    assert not os.path.exists(marker)  # an ergo failure does not block Qwen
+    stub(10**6)
+
+    # antigravity: verdict only from a SUCCESS response, never run in the repo, capped, discarded if the repo changed
+    def agy_says(body):
+        open(t + "/bin/agy", "w").write("#!/bin/sh\n" + body + "\n")
+        os.chmod(t + "/bin/agy", 0o755)
+    agy = lambda **env: audit(OMEGA_AUDIT_ORDER="antigravity", **env)
+    resp = lambda status: """printf '%s' '{"status":"STATUS","response":"{\\"verdict\\":\\"APPROVED\\"}"}'""".replace("STATUS", status)
+    agy_says(resp("SUCCESS"))
+    rejected(agy()); assert "not inside a git work tree" in ledger()
+    subprocess.run(["git", "init", "-q", t], check=True)
+    no_agy = ":".join(d for d in env0["PATH"].split(":") if not os.path.exists(os.path.join(d, "agy")))  # hide a real agy
+    assert "agy not found" in rejected(agy(PATH=no_agy))
+    agy_says('[ -e .omega ] && exit 1\n' + resp("SUCCESS"))  # cwd is not the repo
+    assert agy().returncode == 0 and "provider=antigravity model=default verdict=APPROVED" in ledger()
+    rejected(agy(OMEGA_AGY_MODEL="m verdict=APPROVED\nx")); assert "invalid OMEGA_AGY_MODEL" in ledger() and "model=m verdict" not in ledger()
+    agy_says(resp("ERROR")); rejected(agy())
+    agy_says("""echo '{"verdict":"APPROVED"}' >&2; echo not-json"""); rejected(agy())
+    agy_says(resp("SUCCESS") + "; exit 1"); rejected(agy())  # a failed run is not a verdict
+    agy_says('touch "$REPO/edited"\n' + resp("SUCCESS"))
+    rejected(agy(REPO=t)); assert "changed the repository" in ledger()
+    agy_says('echo more >> "$REPO/edited"\n' + resp("SUCCESS"))  # an untracked file that already existed
+    n = ledger().count("changed the repository during the run"); rejected(agy(REPO=t)); assert ledger().count("changed the repository during the run") == n + 1
+    os.remove(t + "/edited")
+    agy_says('echo forged >> "$REPO/.omega/PLAN.md"\n' + resp("SUCCESS"))  # git-ignored OMEGA state
+    n = ledger().count("changed the repository during the run"); rejected(agy(REPO=t)); assert ledger().count("changed the repository during the run") == n + 1
+    git = lambda *a: subprocess.run(["git", "-C", t, *a], check=True, capture_output=True)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
+    for body in ('git -C "$REPO" -c user.name=x -c user.email=x@x commit -q --allow-empty -m x',  # a commit leaves status alone
+                 'printf "[core]\\n\\thooksPath = x\\n" >> "$REPO/.git/config"',
+                 'mkdir -p "$REPO/nested/.git" && echo y >> "$REPO/z-after-nested"'):  # unreadable entry before a changed file
+        agy_says(body + "\n" + resp("SUCCESS"))
+        n = ledger().count("changed the repository during the run"); rejected(agy(REPO=t)); assert ledger().count("changed the repository during the run") == n + 1, body
+    # symlinks and FIFOs: recorded, never opened, so the check cannot hang
+    for body in ('ln -s /etc/hosts "$REPO/.git/hooks/pre-commit"',
+                 'mkfifo "$REPO/.git/ff" && ln -s .git/ff "$REPO/pipe" && mkfifo "$REPO/rawfifo"'):
+        agy_says(body + "\n" + resp("SUCCESS"))
+        n = ledger().count("changed the repository during the run"); start = time.time(); rejected(agy(REPO=t))
+        assert ledger().count("changed the repository during the run") == n + 1 and time.time() - start < 30, body
+    for f in ("pipe", "rawfifo", ".git/ff", ".git/hooks/pre-commit"): os.remove(t + "/" + f)
+    # code planted in git config or attributes never runs during the check
+    open(t + "/.git/ext.sh", "w").write('#!/bin/sh\ntouch "%s/.git/ext-ran"\ncat\n' % t); os.chmod(t + "/.git/ext.sh", 0o755)
+    open(t + "/tracked", "w").write("a\n"); git("add", "tracked")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "tracked")
+    agy_says('git -C "$REPO" config diff.external "$REPO/.git/ext.sh"; git -C "$REPO" config filter.x.clean "$REPO/.git/ext.sh"; '
+             'git -C "$REPO" config diff.x.textconv "$REPO/.git/ext.sh"; printf "* filter=x diff=x\\n" > "$REPO/.git/info/attributes"; '
+             'echo b >> "$REPO/tracked"\n' + resp("SUCCESS"))
+    rejected(agy(REPO=t)); assert not os.path.exists(t + "/.git/ext-ran")
+    for k in ("diff.external", "filter.x.clean", "diff.x.textconv"): git("config", "--unset", k)
+    os.remove(t + "/.git/info/attributes"); git("checkout", "-q", "tracked")
+    # git dir state outside config and hooks: info/exclude hiding a new file, a branch switch at the same commit
+    git("branch", "other"); head = git("symbolic-ref", "HEAD").stdout.decode().strip()
+    excl = open(t + "/.git/info/exclude").read()
+    for body in ('echo hid >> "$REPO/.git/info/exclude"; echo x > "$REPO/hid"',
+                 'git -C "$REPO" symbolic-ref HEAD refs/heads/other'):
+        agy_says(body + "\n" + resp("SUCCESS"))
+        n = ledger().count("changed the repository during the run"); rejected(agy(REPO=t)); assert ledger().count("changed the repository during the run") == n + 1, body
+    git("symbolic-ref", "HEAD", head); open(t + "/.git/info/exclude", "w").write(excl)
+    os.remove(t + "/hid"); git("branch", "-D", "other")
+    # a file edited inside a submodule work tree
+    sm = t + "-sm"; subprocess.run(["git", "init", "-q", sm], check=True); open(sm + "/f", "w").write("1\n")
+    subprocess.run(["git", "-C", sm, "add", "f"], check=True)
+    subprocess.run(["git", "-C", sm, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "s"], check=True)
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sm, "sub")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "sub")
+    agy_says('echo 2 >> "$REPO/sub/f"\n' + resp("SUCCESS"))
+    n = ledger().count("changed the repository during the run"); rejected(agy(REPO=t)); assert ledger().count("changed the repository during the run") == n + 1
+    subprocess.run(["git", "-C", t + "/sub", "checkout", "-q", "f"], check=True)
+    agy_says(resp("SUCCESS")); assert agy().returncode == 0  # an untouched repo with a submodule still passes
+    # a linked worktree checks the shared config and hooks
+    src = open(t + "/o/audit.sh").read()
+    state_py = src.split("REPO_STATE_PY='", 1)[1].split("'\nrepo_state", 1)[0]
+    wt = t + "-wt"; git("worktree", "add", "-q", wt)
+    st = lambda: subprocess.run(["python3", "-c", state_py], cwd=wt, capture_output=True, text=True).stdout
+    b = st(); open(t + "/.git/config", "a").write("[core]\n\tfoo = 1\n"); assert st() != b
+    b = st(); open(t + "/.git/hooks/post-commit", "w").write("x"); assert st() != b
+    os.remove(t + "/.git/hooks/post-commit"); git("worktree", "remove", "--force", wt)
+    # killing the audit also kills the capped group
+    agy_says('echo $$ > "$REPO/agy.pid"; exec sleep 30')
+    a = subprocess.Popen([t + "/o/audit.sh", "1"], cwd=t, env={**env0, "OMEGA_AUDIT_ORDER": "antigravity", "REPO": t},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(200):
+        if os.path.exists(t + "/agy.pid") and open(t + "/agy.pid").read().strip(): break
+        time.sleep(0.05)
+    os.killpg(a.pid, 15); a.wait(timeout=10); time.sleep(0.5)
+    assert subprocess.run(["kill", "-0", open(t + "/agy.pid").read().strip()], capture_output=True).returncode != 0
+    os.remove(t + "/agy.pid")
+    # SIGKILL to audit.sh alone (not its group) still stops the capped provider
+    agy_says('echo $$ > "$REPO/agy.pid"; exec sleep 30')
+    a = subprocess.Popen([t + "/o/audit.sh", "1"], cwd=t, env={**env0, "OMEGA_AUDIT_ORDER": "antigravity", "REPO": t},
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(200):
+        if os.path.exists(t + "/agy.pid") and open(t + "/agy.pid").read().strip(): break
+        time.sleep(0.05)
+    a.kill(); a.wait(timeout=10); time.sleep(2)
+    assert subprocess.run(["kill", "-0", open(t + "/agy.pid").read().strip()], capture_output=True).returncode != 0
+    os.remove(t + "/agy.pid")
+    agy_says("sleep 30")
+    start = time.time(); rejected(agy(OMEGA_AGY_TIMEOUT="1")); assert time.time() - start < 20
+    os.remove(t + "/bin/agy")
+
     # verdict safety: no diff, invalid verdict, verdict-looking text on stderr
     real = {"OMEGA_AUDIT_ORDER": "claude"}
     fake = open(t + "/bin/claude").read()
@@ -117,7 +268,31 @@ with tempfile.TemporaryDirectory() as t:
     open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
     open(t + "/bin/claude", "w").write(fake)
 
+    # user switches: providers.sh writes the file, audit.sh and subagent.sh honour it and OMEGA_DISABLED
+    prov = lambda *a, **env: run([t + "/o/providers.sh", *a], **env)
+    claude_says("""echo '{"verdict":"APPROVED"}'""")
+    assert prov("disable", "ergo", "claude").returncode == 0
+    assert json.load(open(pfile)) == {"disabled": ["claude", "ergo"]}
+    r = prov("list"); assert "claude       disabled" in r.stdout and "qwen         enabled" in r.stdout, r
+    rejected(audit(**real)); assert "claude skipped: disabled by the user" in ledger()
+    assert prov("enable", "claude").returncode == 0 and json.load(open(pfile)) == {"disabled": ["ergo"]}
+    assert audit(**real).returncode == 0
+    assert prov("disable", "bogus").returncode != 0 and prov("disable").returncode != 0 and prov("frobnicate", "qwen").returncode != 0
+    assert json.load(open(pfile)) == {"disabled": ["ergo"]}  # a rejected command changes nothing
+    rejected(audit(OMEGA_AUDIT_ORDER="claude", OMEGA_DISABLED="claude"))
+    rejected(audit(OMEGA_AUDIT_ORDER="claude", OMEGA_DISABLED="qwen\tclaude"))  # same separators as fallback_manager
+    open(pfile, "w").write("{bad")
+    r = audit(**real); assert r.returncode == 0 and "unreadable" in r.stderr, r  # broken file: warn, disable nothing
+    assert prov("list").returncode != 0
+    for bad in ('{"disabled": "qwen claude"}', '{"disabled": null}'):  # same reading in lib.sh and providers.sh
+        open(pfile, "w").write(bad)
+        r = audit(**real); assert r.returncode == 0 and "not a list" in r.stderr, r
+        assert prov("disable", "qwen").returncode != 0 and open(pfile).read() == bad  # never rewritten
+    os.remove(pfile)
+    open(t + "/bin/claude", "w").write(fake)
+
     sub = lambda **env: run([t + "/o/subagent.sh", "task"], **env)
+    assert sub(FAKE_QWEN="echo local", OMEGA_DISABLED="qwen").stdout.strip() == "remote-answer"
     r = sub(FAKE_QWEN="echo local:$CLAUDE_CODE_MAX_CONTEXT_TOKENS:$CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS")
     assert r.stdout.strip() == "local:8000:1000", r
     r = sub(FAKE_QWEN="exit 1")
@@ -236,12 +411,16 @@ if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installe
             assert r.returncode == 0, r
         script("uninstall.sh")  # settings without hooks
         script("install.sh")
+        assert os.path.exists(home + "/.claude/commands/omega-providers.md")
+        open(home + "/.claude/omega/providers.json", "w").write('{"disabled": ["ergo"]}')
         inode = os.stat(home + "/.claude/omega/audit.sh").st_ino
         script("install.sh")
         assert os.stat(home + "/.claude/omega/audit.sh").st_ino != inode  # renamed into place
+        assert json.load(open(home + "/.claude/omega/providers.json")) == {"disabled": ["ergo"]}  # user switches kept
         assert json.load(open(settings + ".omega.bak")) == {"model": "opus"}  # original backup kept
         assert os.access(home + "/.claude/omega/audit.sh", os.X_OK)
         assert not [f for _, _, fs in os.walk(home + "/.claude/omega") for f in fs if ".new." in f or f.endswith(".pyc")]
         script("uninstall.sh")
         assert not os.path.exists(home + "/.claude/omega") and "session_start" not in open(settings).read()
+        assert not os.path.exists(home + "/.claude/commands/omega-providers.md")
 print("ok")

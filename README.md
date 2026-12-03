@@ -1,10 +1,10 @@
 # OMEGA-LOOP
 
-Version 1.4.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.5.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
-OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen and OpenAI [Codex](https://github.com/openai/codex)** are called in when they are the right choice. You need only Claude Code: the rest is detected automatically and used when present.
+OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen, OpenAI [Codex](https://github.com/openai/codex), Amazon [Ergo](https://aws.amazon.com/products/ergo/) and Google [Antigravity CLI](https://antigravity.google/docs/cli/headless)** are called in when they are the right choice, and any of them can be switched off. You need only Claude Code: the rest is detected automatically and used when present.
 
 ```mermaid
 flowchart TD
@@ -15,11 +15,13 @@ flowchart TD
     D -- "ordinary logic" --> S["Sonnet<br/>fast"]
     D -- "security, subtle code" --> O["Opus<br/>very strong"]
     D -- "a miss is very expensive" --> F["Fable<br/>strongest"]
-    D -. "second opinion" .-> X["Codex<br/>another vendor"]
+    D -. "cheap second opinion" .-> E["Ergo<br/>Amazon"]
+    D -. "second opinion" .-> X["Codex or Antigravity<br/>another vendor"]
     Q --> V{Every part<br/>approved?}
     S --> V
     O --> V
     F --> V
+    E -.-> V
     X -.-> V
     V -- "No: fix and review again" --> C
     V -- Yes --> T[Build and tests]
@@ -42,6 +44,7 @@ In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the cha
 | **Approval is tied to the exact change** | The log records the hash of the reviewed diff. Any later edit voids the approval. |
 | **Work survives interruptions** | State, plan and decisions stay in `.omega/`, so the work can resume, even with Codex in place of Claude. |
 | **No routing to configure** | Providers are detected at every session and every run. Start Qwen or install Codex later and it is picked up. |
+| **You decide who is allowed** | `/omega-providers disable ergo` switches a model off on this machine until you switch it back on. |
 
 ## Quick start
 
@@ -57,12 +60,12 @@ Open a **new** Claude Code chat in your project and type:
 /omega-loop add an "Export to PDF" button to the reports page
 ```
 
-**You need:** Claude Code (the VS Code extension is fine too), macOS or Linux (on Windows use WSL), Python 3, and a project under git. Qwen and Codex are optional.
+**You need:** Claude Code (the VS Code extension is fine too), macOS or Linux (on Windows use WSL), Python 3, and a project under git. Qwen, Codex, Ergo and Antigravity are optional.
 
 <details>
 <summary>What the installer does</summary>
 
-* Copies the files into `~/.claude/` (Claude Code's folder, yours alone).
+* Copies the files into `~/.claude/` (Claude Code's folder, yours alone), including the `/omega-providers` command.
 * Adds a small startup hook so OMEGA-LOOP is ready in every new chat.
 * Removes the fixed 1.1.0 routing (`opusplan`, Haiku subagents) if present: routing is now resolved at runtime.
 * Tells git to ignore `.omega/` in all your projects, so the work log never ends up in your commits.
@@ -79,10 +82,22 @@ It is safe to re-run to update. Before changing Claude Code's settings it saves 
 | + local Qwen | Same | The above, plus Qwen for low-risk parts | Qwen when it fits, otherwise as above |
 | + Codex | Same | Claude models, plus a different vendor's opinion | As Claude only |
 | Claude + Qwen + Codex | Same | All of them | Qwen when it fits, otherwise as Claude only |
+| + Ergo or Antigravity | Same | The above, plus Amazon or Google as extra vendors | Unchanged |
 
 The coordinator normally writes the code too. Every review starts in a fresh session with no memory of the build.
 
-Supported today: Claude models, Codex through its CLI, and local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434). Other providers are not integrated.
+Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434), Amazon Ergo through a local LiteLLM proxy, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
+
+<details>
+<summary>Setting up Ergo and Antigravity</summary>
+
+**Ergo.** Start the LiteLLM proxy from AWS's [Claude Code guide for Ergo](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0-coding-tools.html) (Bedrock key in `AWS_BEARER_TOKEN_BEDROCK`, port 4000). OMEGA-LOOP finds it when the proxy lists a model with "ergo" in its id. Other address or key: `OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN` (the proxy `master_key`).
+
+**Antigravity.** Install `agy` and sign in once with an interactive `agy`: the login cannot be checked in advance, so an expired one shows up as a failed review (the next provider takes over). Choose the model with `OMEGA_AGY_MODEL` (`agy models` lists them). Google has not said whether calling `agy --print` from other tools is allowed under its terms: check before relying on it.
+
+Both run only when the coordinator names them in the order, never by default.
+
+</details>
 
 ## Adaptive model routing
 
@@ -109,7 +124,8 @@ Typical outcomes. This is guidance, not a fixed table:
 | Ordinary | Business logic, or a part too big for Qwen | Sonnet |
 | High | Security, subtle or hard-to-get-right code | Opus |
 | Critical | Large security-critical design, a disputed or repeatedly rejected verdict, the gate before an irreversible release | Fable |
-| Second opinion | A risky part where another vendor's view helps | Codex |
+| Low or ordinary, cheap extra check | Another vendor at a low price; very large parts | Ergo (never for high risk) |
+| Second opinion | A risky part where another vendor's view helps | Codex or Antigravity |
 
 Around that judgment, the scripts enforce limits on Qwen:
 
@@ -133,7 +149,12 @@ Qwen reviews a part only if **all** of these hold: the part was declared low ris
 * **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued.
 * **Timeout:** 900 seconds by default. After a failure Qwen is out for the session (4 hours if there is no session id); being skipped or busy does not block it.
 * **Sized on your machine:** Qwen reviews are logged with context, size, time and outcome, so later parts can be sized from measured speed.
-* **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration.
+* **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration. Ergo and Antigravity run only when named.
+
+Limits on the other new reviewers:
+
+* **Ergo** reviews only parts declared low or ordinary risk: in public tests it scores below Sonnet and is weak on long, intricate work.
+* **Antigravity** is an agent that can edit files and is known to hang sometimes. It runs from an empty folder, is stopped after 900 seconds, and its answer is thrown away if the repository changed while it ran (files, commits, branches, git settings and hooks, and `.omega/`; other git-ignored folders, such as build output, are not checked; a check that fails or takes over 5 minutes counts as a change). Stopping the review also stops it. Limits: a child process that detaches itself from Antigravity's process group is not stopped, and Antigravity runs with your rights, so it can change files outside the repository without being noticed.
 
 ### Side tasks: a simple rule
 
@@ -149,6 +170,10 @@ You normally never need these.
 | `OMEGA_AUDIT_ORDER` | Provider order, for example `"claude codex"` |
 | `OMEGA_AUDIT_MODEL` | `sonnet`, `opus` or `fable` for the Claude reviewer |
 | `OMEGA_AUDIT_RISK=low` | Declares a part low risk: required for Qwen to review it |
+| `OMEGA_AUDIT_RISK=normal` | Declares a part ordinary: with `low`, required for Ergo |
+| `OMEGA_DISABLED` | Providers switched off for this run only, for example `"ergo antigravity"` |
+| `OMEGA_ERGO_URL`, `OMEGA_ERGO_TOKEN`, `OMEGA_ERGO_TIMEOUT` | Address and key of the Ergo proxy, time cap in seconds (default 900) |
+| `OMEGA_AGY_MODEL`, `OMEGA_AGY_TIMEOUT` | Antigravity model and time cap in seconds (default 900) |
 | `OMEGA_QWEN_TIMEOUT` | Seconds allowed for a Qwen run (default 900) |
 | `OMEGA_QWEN_MAX_BYTES` | Replaces the prompt budget when the context is known |
 | `OMEGA_QWEN_RETRY=1` | Lifts the session block, once the cause is fixed |
@@ -156,6 +181,23 @@ You normally never need these.
 </details>
 
 Full rule: [omega/audit-routing.md](omega/audit-routing.md).
+
+### Switching models off and on
+
+In any Claude Code chat:
+
+```text
+/omega-providers list
+/omega-providers disable ergo antigravity
+/omega-providers enable ergo
+```
+
+Names: `codex`, `qwen`, `claude`, `ergo`, `antigravity`. The same from a terminal: `~/.claude/omega/providers.sh disable codex`.
+
+* The choice applies to every session on this machine, from the next review or side task, and stays until you change it. Updates keep it.
+* It lives in `~/.claude/omega/providers.json` (`{"disabled": ["antigravity"]}`), which you can also edit by hand. An unreadable file switches nothing off, with a warning.
+* For one run only, set `OMEGA_DISABLED`, for example `OMEGA_DISABLED="qwen" ~/.claude/omega/audit.sh 1`.
+* A switched-off reviewer is skipped and the next one in the order takes over; this is logged. With Codex off, the loop runs Claude-only. With Qwen off, side tasks go to Sonnet or Haiku. Switching `claude` off affects reviews only: side tasks still use Claude.
 
 ## How the loop works
 
@@ -352,8 +394,10 @@ This file stays on your computer, outside the project. You can also enable it fo
 ## Security and privacy
 
 * Everything OMEGA-LOOP writes in your projects lives in `.omega/`, ignored by git.
-* Nothing is sent to services you don't already use: work goes to Claude, Codex or your local Qwen, the tools you installed. A Claude review sends the plan and the changes to Anthropic. A Codex review sends them to OpenAI, and Codex may also read the repository. A local Qwen review stays on your machine.
-* The reviewer has read-only access (no tools for Claude and Qwen, read-only sandbox for Codex).
+* Nothing is sent to services you don't already use: work goes to Claude, Codex, Ergo, Antigravity or your local Qwen, the tools you installed and set up. A Claude review sends the plan and the changes to Anthropic. A Codex review sends them to OpenAI, and Codex may also read the repository. An Ergo review sends them to Amazon Bedrock through your proxy, an Antigravity review to Google. A local Qwen review stays on your machine. Switch off any provider you do not want with `/omega-providers disable <name>`.
+* The reviewer has read-only access (no tools for Claude, Qwen and Ergo, read-only sandbox for Codex; Antigravity runs from an empty folder and its answer is discarded if the repository changes).
+* At every session start, unless Ergo is switched off, the proxy key (`OMEGA_ERGO_TOKEN`) is sent to `OMEGA_ERGO_URL` (default `http://127.0.0.1:4000`) to check that the proxy is there; redirects and system proxies are not followed. If another program uses that port, switch Ergo off or change the address.
+* Antigravity runs with your user's rights: the empty folder is not a sandbox, and changes it makes outside the repository are not detected.
 * If no reviewer responds, the outcome is **rejected**, never approved by mistake.
 * Don't put passwords or keys in the plan or in requests: they end up in the `.omega/` log.
 
@@ -363,7 +407,7 @@ This file stays on your computer, outside the project. You can also enable it fo
 ./uninstall.sh
 ```
 
-Removes the files in `~/.claude/` and the startup hook. The `.omega/` folders in your projects stay (you can delete them by hand).
+Removes the files in `~/.claude/` (including `/omega-providers` and your provider switches) and the startup hook. The `.omega/` folders in your projects stay (you can delete them by hand).
 
 ## FAQ
 
@@ -373,9 +417,9 @@ Removes the files in `~/.claude/` and the startup hook. The `.omega/` folders in
 
 **Can I use it on a project without git?** A git repository is required: the check works on the differences between before and after.
 
-**Is the reviewer really independent?** It is always a fresh session that has not seen the conversation. With Codex or Qwen it is also a different model family; a Claude reviewer may share some blind spots with a Claude writer.
+**Is the reviewer really independent?** It is always a fresh session that has not seen the conversation. With Codex, Qwen, Ergo or Antigravity it is also a different model family; a Claude reviewer may share some blind spots with a Claude writer.
 
-**Can I use Gemini or another model?** Not today. See [Which models do you have?](#which-models-do-you-have) for what is supported.
+**Can I use Gemini or another model?** Gemini, through the Antigravity CLI; Amazon Ergo through its proxy. Others not today. See [Which models do you have?](#which-models-do-you-have).
 
 **Where are the technical details?** In [docs/SPEC.md](docs/SPEC.md): states, files, verdict format, failover.
 
