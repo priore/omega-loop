@@ -62,10 +62,25 @@ qwen_block() {
   find "$STATE_DIR" -name 'qwen.blocked.*' -mtime +7 -exec rm -f {} + 2>/dev/null || true  # old sessions
 }
 
-# qwen_run <seconds> <command...>: one Qwen job at a time on this machine, with a hard wall-clock cap.
+# true when the machine is short of memory: macOS pressure above normal, or free memory under OMEGA_MIN_FREE_PCT
+# percent (default 10, 0 disables the check). A probe that cannot be read does not block.
+ram_short() {
+  local min="${OMEGA_MIN_FREE_PCT:-10}" level free
+  [[ "$min" =~ ^[0-9]{1,2}$ ]] || min=10
+  ((10#$min)) || return 1
+  level=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)
+  free=$(sysctl -n kern.memorystatus_level 2>/dev/null)
+  [ -n "$free" ] || free=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if (t && a != "") print int(a*100/t)}' /proc/meminfo 2>/dev/null)
+  [[ "$level" =~ ^[0-9]+$ ]] && ((10#$level > 1)) && return 0
+  [[ "$free" =~ ^[0-9]+$ ]] && ((10#$free < 10#$min))
+}
+
+# qwen_run <seconds> <command...>: one heavy local job (Qwen, or anything run through heavy.sh) at a time on this
+# machine, with a hard wall-clock cap. Short of memory counts as busy: nothing is started.
 # Lock: kernel flock, inherited by the child, so it lasts exactly as long as the job and can never go stale.
 # Cap: SIGKILL to the whole process group (the child may trap SIGALRM or spawn processes).
-# Exit: the command's status, 124 on timeout, 130 if interrupted, QWEN_BUSY if another job holds the lock.
+# Exit: the command's status, 124 on timeout, 130 if interrupted, QWEN_BUSY if another job holds the lock
+# or memory is short.
 qwen_run() {
   local secs="$1"; shift
   # digits only and not zero, otherwise perl would expire the job at once
@@ -74,6 +89,7 @@ qwen_run() {
   fi
   command -v "$1" >/dev/null || { echo "qwen skipped: command not found: $1"; return $QWEN_SKIP; }
   mkdir -p "$STATE_DIR" || return $QWEN_SKIP
+  ram_short && { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
   # the lock cannot see other LM Studio clients: ask the server too
   if [[ "${ANTHROPIC_BASE_URL:-}" == *:1234* ]] && command -v lms >/dev/null; then
     local ps rc probe="${OMEGA_PROBE_TIMEOUT:-5}"

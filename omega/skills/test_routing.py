@@ -71,7 +71,8 @@ with tempfile.TemporaryDirectory() as t:
     os.chmod(t + "/bin/claude", 0o755); os.chmod(t + "/bin/lms", 0o755)
     open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
     pfile = t + "/providers.json"  # never the user's real switches
-    env0 = {**BASE, "PATH": t + "/bin:" + BASE["PATH"], "OMEGA_STATE_DIR": t + "/state", "CLAUDE_CODE_SESSION_ID": "s1", "OMEGA_PROVIDERS_FILE": pfile}
+    env0 = {**BASE, "PATH": t + "/bin:" + BASE["PATH"], "OMEGA_STATE_DIR": t + "/state", "CLAUDE_CODE_SESSION_ID": "s1", "OMEGA_PROVIDERS_FILE": pfile,
+            "OMEGA_MIN_FREE_PCT": "0"}  # the real memory state of the machine must not decide the tests
     marker = t + "/state/qwen.blocked.s1"
     ledger = lambda: open(t + "/.omega/ledger/DECISIONS.log").read()
     def run(args, **env):
@@ -452,6 +453,59 @@ with tempfile.TemporaryDirectory() as t:
     assert r.returncode == 124, r
     time.sleep(0.5)
     assert subprocess.run(["kill", "-0", open(t + "/pid").read().strip()], capture_output=True).returncode != 0
+
+    # memory gate: fake sysctl; short of memory = busy (no block), 0 turns it off
+    open(t + "/bin/sysctl", "w").write('#!/bin/sh\ncase "$2" in *pressure*) echo "$FAKE_PRESSURE";; *) echo "$FAKE_FREE";; esac\n')
+    os.chmod(t + "/bin/sysctl", 0o755)
+    gate = lambda pressure, free, pct="10": run(lib("qwen_run 5 true"), FAKE_PRESSURE=pressure, FAKE_FREE=free, OMEGA_MIN_FREE_PCT=pct).returncode
+    assert gate("1", "60") == 0 and gate("2", "60") == 75 and gate("1", "5") == 75 and gate("2", "5", "0") == 0
+    assert gate("1", "15", "20") == 75
+    assert gate("1", "08") == 75 and gate("1", "09", "5") == 0  # a leading zero is not octal
+    if not os.path.exists("/proc/meminfo"): assert gate("", "") == 0  # unreadable probes do not block
+    rejected(audit(FAKE_QWEN=ok, FAKE_PRESSURE="4", FAKE_FREE="60", OMEGA_MIN_FREE_PCT="10"))
+    assert "short of memory" in ledger() and not os.path.exists(marker)
+    os.remove(t + "/bin/sysctl")
+
+    # heavy.sh: same lock as Qwen, waits for its turn, clean stdout
+    heavy = lambda *a, **env: run([t + "/o/heavy.sh", *a], **env)
+    r = heavy("5", "sh", "-c", "echo out; echo err >&2; exit 3")
+    assert (r.returncode, r.stdout, r.stderr) == (3, "out\n", "err\n"), r
+    assert heavy("5").returncode == 2 and heavy("5", "no-such-command-xyz").returncode == 127
+    assert heavy("5", "wait").returncode in (0, 127)  # a builtin name never hangs or crashes the wrapper
+    plain = {k: v for k, v in env0.items() if k not in ("CLAUDE_CODE_SESSION_ID", "ANTHROPIC_BASE_URL", "OMEGA_STATE_DIR")}
+    r = subprocess.run([t + "/o/heavy.sh", "5", "echo", "plain"], cwd=t, capture_output=True, text=True, timeout=60, env={**plain, "HOME": t + "/home"})
+    assert (r.returncode, r.stdout) == (0, "plain\n"), r  # set -u with nothing set
+    for bad in ("0", "abc", "-1"):
+        assert heavy(bad, "true").returncode == 2, bad
+    for code in (75, 90):  # a job's own reserved code is a plain failure: it is never run again
+        r = heavy("5", "sh", "-c", 'echo run >> "$0"; exit %d' % code, t + "/runs%d" % code, OMEGA_HEAVY_WAIT="20")
+        assert r.returncode == 1 and open(t + "/runs%d" % code).read() == "run\n", r
+    r = subprocess.run([t + "/o/heavy.sh", "5", "cat"], input="piped", cwd=t, capture_output=True, text=True, timeout=60, env=env0)
+    assert r.stdout == "piped", r
+    log = lambda: open(t + "/state/qwen.runs.log").read()
+    before = log()  # a failed or expired heavy job is not a Qwen failure
+    assert heavy("1", "sleep", "5").returncode == 124 and heavy("5", "false").returncode == 1
+    assert not os.path.exists(marker) and log() == before
+    def hold(secs):
+        if os.path.exists(t + "/held"): os.remove(t + "/held")
+        p = subprocess.Popen([t + "/o/heavy.sh", "30", "sh", "-c", 'touch "$0"; sleep %d' % secs, t + "/held"],
+                             env=env0, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if os.path.exists(t + "/held"): return p
+            time.sleep(0.1)
+        raise AssertionError("heavy job never started")
+    h = hold(30)
+    r = heavy("5", "echo", "no", OMEGA_HEAVY_WAIT="1")
+    assert r.returncode == 75 and r.stdout == "" and "lock" in r.stderr, r
+    assert sub(FAKE_QWEN="echo local").stdout.strip() == "remote-answer"  # Qwen never waits
+    n = ledger().count("another job holds the lock")
+    rejected(audit(FAKE_QWEN=ok))
+    assert ledger().count("another job holds the lock") > n and not os.path.exists(marker)
+    os.killpg(h.pid, 15); h.wait(timeout=10)
+    h = hold(3)
+    r = heavy("5", "echo", "after", OMEGA_HEAVY_WAIT="30")
+    assert r.returncode == 0 and r.stdout == "after\n" and "waiting" in r.stderr, r
+    h.wait(timeout=10)
 
 # installer and uninstaller, in a throwaway HOME
 root = os.path.dirname(omega)

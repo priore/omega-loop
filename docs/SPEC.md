@@ -32,6 +32,7 @@ Notes on what is real:
 * The auditor is chosen per chunk by the orchestrator following `omega/audit-routing.md` (`OMEGA_AUDIT_ORDER`, `OMEGA_AUDIT_MODEL`, `OMEGA_AUDIT_RISK`, `OMEGA_QWEN_TIMEOUT`).
 * Qwen audits only chunks declared `OMEGA_AUDIT_RISK=low`.
 * One Qwen job at a time per machine (kernel flock in `~/.claude/omega/state/`); a failure or timeout blocks Qwen for the session (`CLAUDE_CODE_SESSION_ID`, otherwise 4 hours; `OMEGA_QWEN_RETRY=1` lifts it). A timeout kills the whole process group.
+* The same lock is the machine-wide lock for heavy local jobs: `heavy.sh <seconds> <command...>` runs under it, waiting while it is busy up to `OMEGA_HEAVY_WAIT` (default 900 s, then exit 75). Audits and delegated tasks never wait. Before taking it, a memory check (macOS `kern.memorystatus_vm_pressure_level` above 1, or free memory under `OMEGA_MIN_FREE_PCT`, default 10, 0 = off; Linux `MemAvailable`) counts as busy; an unreadable probe does not block. A process that detaches from the job's process group keeps the lock until it exits; the memory check is not repeated during the job. The coordination is cooperative: `session_start.sh` tells every session to use `heavy.sh`.
 * Qwen runs get `CLAUDE_CODE_MAX_CONTEXT_TOKENS` = loaded context; delegated tasks also `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` = one eighth of it.
 * Every audit that reaches Qwen is appended to `~/.claude/omega/state/qwen.runs.log`, used to size later chunks.
 * Context budget: one third of the loaded context at about 3.5 bytes per token (`OMEGA_QWEN_MAX_BYTES` overrides; unknown context = Qwen skipped). `audit.sh` skips Qwen for oversized prompts.
@@ -61,6 +62,7 @@ Global install (never committed to a project):
     ├── session_start.sh          # hook: detects providers, injects OMEGA context into every new chat
     ├── audit.sh                  # isolated adversarial audit with failover
     ├── state/                    # runtime: Qwen lock and per-session block markers
+    ├── heavy.sh                  # run a heavy local job under the machine-wide lock
     ├── lib.sh                    # shared helpers (Qwen lock, hard timeout, session block)
     ├── audit-routing.md          # how the orchestrator picks the auditor
     ├── codex_takeover.sh         # resume the loop with Codex when Claude is out of tokens

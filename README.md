@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.5.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.6.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -172,7 +172,7 @@ flowchart TD
 Qwen reviews a part only if **all** of these hold: the part was declared low risk, Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
 
 * **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
-* **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued.
+* **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock.
 * **Timeout:** 900 seconds by default. After a failure Qwen is out for the session (4 hours if there is no session id); being skipped or busy does not block it.
 * **Sized on your machine:** Qwen reviews are logged with context, size, time and outcome, so later parts can be sized from measured speed.
 * **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration. Ergo and Antigravity run only when named.
@@ -181,6 +181,17 @@ Limits on the other new reviewers:
 
 * **Ergo** reviews only parts declared low or ordinary risk: in public tests it scores below Sonnet and is weak on long, intricate work.
 * **Antigravity** is an agent that can edit files and is known to hang sometimes. It runs from an empty folder, is stopped after 900 seconds, and its answer is thrown away if the repository changed while it ran (files, commits, branches, git settings and hooks, and `.omega/`; other git-ignored folders, such as build output, are not checked; a check that fails or takes over 5 minutes counts as a change). Stopping the review also stops it. Limits: a child process that detaches itself from Antigravity's process group is not stopped, and Antigravity runs with your rights, so it can change files outside the repository without being noticed.
+
+### Many projects open at once
+
+Sessions of different projects share one lock for heavy local work, so they do not load the machine together:
+
+    ~/.claude/omega/heavy.sh <timeout-seconds> <command...>
+
+* Local Qwen and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
+* Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off).
+* Every new session is told to use it for image generation, TTS, VM boot, big builds and local model batches.
+* Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; in a session whose `ANTHROPIC_BASE_URL` is a local Ollama, `heavy.sh` may count that session as busy and give up with 75; there is no separate CPU check.
 
 ### Side tasks: a simple rule
 

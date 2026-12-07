@@ -2,6 +2,12 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-07
+
+### Added
+- `heavy.sh <timeout-seconds> <command...>`: heavy local jobs (image generation, TTS, VM boot, big builds) share the machine-wide Qwen lock across all projects and sessions. It waits for its turn up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits 75. New sessions are told to use it.
+- Memory check before any locked job: macOS memory pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 = off), counts as busy. Audits and delegated tasks then go remote without blocking Qwen.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added
