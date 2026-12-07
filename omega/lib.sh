@@ -47,6 +47,7 @@ capped_run() {
 # qwen_run exit codes that are not Qwen failures
 QWEN_BUSY=75
 QWEN_SKIP=90
+QWEN_PROBES=1  # 0 in heavy.sh: its jobs are not Qwen clients, so a busy local server does not concern them
 
 # true if Qwen failed earlier in this session. Without a session id the block expires after 4 hours.
 qwen_blocked() {
@@ -90,8 +91,9 @@ qwen_run() {
   command -v "$1" >/dev/null || { echo "qwen skipped: command not found: $1"; return $QWEN_SKIP; }
   mkdir -p "$STATE_DIR" || return $QWEN_SKIP
   ram_short && { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
+  local server=""; [ "$QWEN_PROBES" = 0 ] || server="${ANTHROPIC_BASE_URL:-}"
   # the lock cannot see other LM Studio clients: ask the server too
-  if [[ "${ANTHROPIC_BASE_URL:-}" == *:1234* ]] && command -v lms >/dev/null; then
+  if [[ "$server" == *:1234* ]] && command -v lms >/dev/null; then
     local ps rc probe="${OMEGA_PROBE_TIMEOUT:-5}"
     [[ "$probe" =~ ^[1-9][0-9]{0,2}$ ]] || probe=5  # perl would treat anything else as no limit
     ps=$(perl -e 'alarm shift; exec @ARGV' "$probe" lms ps --json 2>/dev/null); rc=$?
@@ -101,7 +103,7 @@ qwen_run() {
     fi
   fi
   # Ollama reports no busy state: an open connection to it means another client (an idle one counts too: safe side)
-  case "${ANTHROPIC_BASE_URL:-}" in *:11434*)
+  case "$server" in *:11434*)
     if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:11434 -sTCP:ESTABLISHED 2>/dev/null)" ]; then
       echo "qwen busy: another client is connected to Ollama"; return $QWEN_BUSY
     fi ;;

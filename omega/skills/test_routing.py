@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as d:
 # every inline python in the scripts runs isolated (-I): the cwd is often an untrusted repo with a planted json.py
 import glob, re as _re
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for f in glob.glob(root + "/omega/*.sh") + glob.glob(root + "/omega/skills/*.sh") + [root + "/install.sh", root + "/uninstall.sh"]:
+for f in glob.glob(root + "/omega/*.sh") + glob.glob(root + "/omega/skills/*.sh") + glob.glob(root + "/install.sh") + glob.glob(root + "/uninstall.sh"):  # absent in the installed copy
     for n, l in enumerate(open(f), 1):
         assert not _re.search(r"python3 +(-c|-\s)", l), "%s:%d runs python3 without -I" % (f, n)
 # audit.sh / subagent.sh guards: stub detector and fake `claude`, so no model is ever called
@@ -502,6 +502,12 @@ with tempfile.TemporaryDirectory() as t:
     rejected(audit(FAKE_QWEN=ok))
     assert ledger().count("another job holds the lock") > n and not os.path.exists(marker)
     os.killpg(h.pid, 15); h.wait(timeout=10)
+    # heavy.sh is not a Qwen client: a session running on a local server must not count itself as busy
+    for url, env in (("http://localhost:11434", {"FAKE_LSOF": "123"}), ("http://localhost:1234", {"FAKE_LMS": '[{"status": "generating"}]'})):
+        open(t + "/bin/lsof", "w").write('#!/bin/sh\nprintf "%s" "$FAKE_LSOF"\n'); os.chmod(t + "/bin/lsof", 0o755)
+        r = heavy("5", "sh", "-c", 'echo "$ANTHROPIC_BASE_URL"', ANTHROPIC_BASE_URL=url, OMEGA_HEAVY_WAIT="0", **env)
+        assert (r.returncode, r.stdout) == (0, url + "\n"), r  # and the job keeps the variable
+        os.remove(t + "/bin/lsof")
     h = hold(3)
     r = heavy("5", "echo", "after", OMEGA_HEAVY_WAIT="30")
     assert r.returncode == 0 and r.stdout == "after\n" and "waiting" in r.stderr, r

@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.6.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.6.1 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -190,8 +190,9 @@ Sessions of different projects share one lock for heavy local work, so they do n
 
 * Local Qwen and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
 * Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off).
-* Every new session is told to use it for image generation, TTS, VM boot, big builds and local model batches.
-* Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; in a session whose `ANTHROPIC_BASE_URL` is a local Ollama, `heavy.sh` may count that session as busy and give up with 75; there is no separate CPU check.
+* Every new session is told to use it for image generation, TTS, VM boot, big builds and local model batches. Chats already open before the install are not told: tell them, or open new ones.
+* It takes turns between jobs, it does not free memory: a model kept loaded or an app left open still uses RAM, so unload what you are not using.
+* Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; a command's own exit code 124 or 130 looks like a timeout or an interruption, and its own 75 or 90 is reported as 1; there is no separate CPU check.
 
 ### Side tasks: a simple rule
 

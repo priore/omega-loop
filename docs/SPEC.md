@@ -61,8 +61,8 @@ Global install (never committed to a project):
 └── omega/
     ├── session_start.sh          # hook: detects providers, injects OMEGA context into every new chat
     ├── audit.sh                  # isolated adversarial audit with failover
-    ├── state/                    # runtime: Qwen lock and per-session block markers
     ├── heavy.sh                  # run a heavy local job under the machine-wide lock
+    ├── state/                    # runtime: Qwen lock and per-session block markers
     ├── lib.sh                    # shared helpers (Qwen lock, hard timeout, session block)
     ├── audit-routing.md          # how the orchestrator picks the auditor
     ├── codex_takeover.sh         # resume the loop with Codex when Claude is out of tokens

@@ -2,6 +2,15 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] - 2026-12-07
+
+### Fixed
+- The self-check run from the installed copy (`~/.claude/omega/skills/test_routing.py`) no longer crashes looking for `install.sh`.
+- `heavy.sh` no longer applies the local Qwen server probes: a session running on a local Ollama or LM Studio could count itself as busy and always give up with 75.
+
+### Changed
+- README and script notes: exit codes of `heavy.sh`, chats opened before the install, loaded models and open apps still use memory.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
@@ -101,6 +110,9 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
+[1.6.1]: https://github.com/priore/omega-loop/compare/v1.6.0...v1.6.1
+[1.6.0]: https://github.com/priore/omega-loop/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/priore/omega-loop/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/priore/omega-loop/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/priore/omega-loop/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/priore/omega-loop/compare/v1.2.0...v1.3.0
