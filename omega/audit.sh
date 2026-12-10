@@ -24,6 +24,11 @@ ERGO_KEY=${AWS_BEARER_TOKEN_BEDROCK:-}; unset AWS_BEARER_TOKEN_BEDROCK
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/omega-audit.XXXXXX") || reject "cannot create a temporary folder" "check TMPDIR"
 trap 'rm -rf "$RUN"' EXIT
 cp .omega/drafts/latest.diff "$RUN/diff" && [ -s "$RUN/diff" ] || reject "diff copy failed or empty" "regenerate .omega/drafts/latest.diff"
+# secrets guard: never send a diff that touches a secrets file or carries a credential to an external provider
+if grep -Eiq '^(diff --git|\+\+\+|---) .*([Ww]eb|[Aa]pp)\.config|^(diff --git|\+\+\+|---) .*(appsettings[^ ]*\.json|/\.env|\.p8|\.p12|\.pfx|\.pem|id_rsa|\.netrc|credentials)' "$RUN/diff" \
+   || grep -Eiq '^[+-].*(password|passwd|pwd|secret|api[_-]?key|token)[^=:]{0,20}[=:] *["'"'"'][^"'"'"' ]{4,}' "$RUN/diff"; then
+  reject "diff touches a secrets file or contains a credential: not sent to any provider" "remove or redact the secret from the diff, then rerun"
+fi
 DIFF_HASH=$(git hash-object --no-filters "$RUN/diff")
 MODE=$(python3 -I -c 'import json;print(json.load(open(".omega/PROVIDER_STATE.json"))["mode"])')
 [ "${OMEGA_FORCE_FALLBACK:-0}" = 1 ] && MODE=CLAUDE_ISOLATED_FULL_STACK
@@ -56,7 +61,7 @@ print(json.dumps(best))'; }
 run_codex() {
   codex exec --sandbox read-only --skip-git-repo-check -o "$RUN/codex.last" "$P
 
-NOTE for this session only: you may read repository files to verify the diff (read-only, never modify anything)." </dev/null >&2 && cat "$RUN/codex.last"
+NOTE for this session only: you may read repository files to verify the diff (read-only, never modify anything). Never open or print secrets files (Web.config, .env, *.p8, *.pem, keys, credentials): skip them." </dev/null >&2 && cat "$RUN/codex.last"
 }
 run_claude() { claude -p "$P" ${OMEGA_AUDIT_MODEL:+--model "$OMEGA_AUDIT_MODEL"} --no-session-persistence --tools "" </dev/null; }
 

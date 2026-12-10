@@ -28,7 +28,7 @@ if [ "$D" = qwen ]; then
   # tell Claude Code the real window (it assumes 200k for unknown models) so it compacts in time,
   # and cap each file read to one eighth of it
   CTX=$(J 'd["qwen"]["context"]'); READ_MAX=$((CTX / 8))
-  OUT=$(ANTHROPIC_BASE_URL=$(J 'd["qwen"]["url"]') ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CTX CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=$READ_MAX qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$1" --bare --model "$(J 'd["qwen"]["model"]')" --no-session-persistence --tools "Read,Grep,Glob" </dev/null)
+  OUT=$(ANTHROPIC_BASE_URL=$(J 'd["qwen"]["url"]') ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CTX CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS=$READ_MAX qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$1" --bare --model "$(J 'd["qwen"]["model"]')" --no-session-persistence --tools "Read,Grep,Glob" --disallowedTools "Read(**/[Ww]eb.config)" "Read(**/[Aa]pp.config)" "Read(**/appsettings*.json)" "Read(**/.env*)" "Read(**/*.p8)" "Read(**/*.p12)" "Read(**/*.pfx)" "Read(**/*.pem)" "Read(**/*.key)" "Read(**/id_rsa*)" "Read(**/id_ed25519*)" "Read(**/.netrc)" "Read(**/.pgpass)" "Read(**/credentials*)" "Read(**/secrets.*)" "Grep(**/[Ww]eb.config)" "Grep(**/.env*)" </dev/null)
   RC=$?
   if [ $RC = 0 ] && [ -n "$OUT" ]; then printf '%s\n' "$OUT"; exit 0; fi
   if [ $RC = $QWEN_BUSY ] || [ $RC = $QWEN_SKIP ]; then
@@ -39,4 +39,4 @@ if [ "$D" = qwen ]; then
   fi
   remote
 fi
-exec claude -p "$1" --model "$D" --no-session-persistence --tools "Read,Grep,Glob" </dev/null
+exec claude -p "$1" --model "$D" --no-session-persistence --tools "Read,Grep,Glob" --disallowedTools "Read(**/[Ww]eb.config)" "Read(**/[Aa]pp.config)" "Read(**/appsettings*.json)" "Read(**/.env*)" "Read(**/*.p8)" "Read(**/*.p12)" "Read(**/*.pfx)" "Read(**/*.pem)" "Read(**/*.key)" "Read(**/id_rsa*)" "Read(**/id_ed25519*)" "Read(**/.netrc)" "Read(**/.pgpass)" "Read(**/credentials*)" "Read(**/secrets.*)" "Grep(**/[Ww]eb.config)" "Grep(**/.env*)" </dev/null
