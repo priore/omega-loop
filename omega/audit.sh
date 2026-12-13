@@ -63,7 +63,8 @@ run_codex() {
 
 NOTE for this session only: you may read repository files to verify the diff (read-only, never modify anything). Never open or print secrets files (Web.config, .env, *.p8, *.pem, keys, credentials): skip them." </dev/null >&2 && cat "$RUN/codex.last"
 }
-run_claude() { claude -p "$P" ${OMEGA_AUDIT_MODEL:+--model "$OMEGA_AUDIT_MODEL"} --no-session-persistence --tools "" </dev/null; }
+# OMEGA_CALL=1 only here, after the secrets guard above: lets the user prompt-secrets hook skip the diff
+run_claude() { OMEGA_CALL=1 claude -p "$P" ${OMEGA_AUDIT_MODEL:+--model "$OMEGA_AUDIT_MODEL"} --no-session-persistence --tools "" </dev/null; }
 
 run_qwen() {
   qwen_blocked && { echo "qwen skipped: blocked for this session after: $(cat "$BLOCK")"; return $QWEN_SKIP; }

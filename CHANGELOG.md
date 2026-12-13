@@ -2,6 +2,11 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.1] - 2026-12-13
+
+### Fixed
+- `audit.sh` runs its `claude` provider with `OMEGA_CALL=1`; a UserPromptSubmit hook that blocks secret-looking prompts may skip them only when the value is exactly `1` (manual step outside the repo). `subagent.sh` is unchanged. Before, a diff with a line like `API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS` made every `claude` audit fail. `audit.sh` still runs its own secrets guard.
+
 ## [1.7.0] - 2026-12-13
 
 ### Added
