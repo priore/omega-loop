@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.6.1 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.7.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -195,6 +195,8 @@ Sessions of different projects share one lock for heavy local work, so they do n
 * Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; a command's own exit code 124 or 130 looks like a timeout or an interruption, and its own 75 or 90 is reported as 1; there is no separate CPU check.
 
 ### Side tasks: a simple rule
+
+**Role tree (every session, injected by the SessionStart hook):** the selected model is the brain. With Fable or Opus it only coordinates and verifies (no code, no side work). The writer is local Qwen if the task fits its context, else Sonnet (`OMEGA_WRITE=1 subagent.sh`: Edit/Write, no Bash). The auditor is isolated (usually Opus, see audit-routing.md). Haiku is the muletto for side tasks.
 
 Searches, summaries and other read-only tasks go to Qwen if the prompt fits its budget, otherwise to **Sonnet**, or to **Haiku** if Sonnet is already the coordinator. If Qwen is busy, blocked or fails, the remote model takes over.
 

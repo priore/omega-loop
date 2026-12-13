@@ -14,6 +14,11 @@ Rules: the writer never reviews its own diff. Project CLAUDE.md rules still win 
 - Claude out of tokens: `audit.sh` falls back to Codex; the rest of the loop resumes from the terminal with `~/.claude/omega/codex_takeover.sh` (reads `.omega/` and continues). Claude cannot launch it once exhausted: ask the user to do it, and always keep STATE.json/DECISIONS.log current so resuming is possible.
 - Every provider switch must be written to DECISIONS.log.
 
+## Role tree (mandatory every session; the SessionStart hook injects it)
+- Brain = the model selected in the session. Fable or Opus as brain: coordinator and verifier only, no code, no side work: plan, delegate, read results, verify.
+- Writer: local Qwen if the task fits its context, else Sonnet. `OMEGA_WRITE=1 OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>"` gives it Edit/Write (no Bash; Qwen first, Sonnet fallback), or Agent tool with model sonnet for large edits. Phase 2 Builder = the writer, never the Fable/Opus brain. Sonnet as brain may build itself.
+- Auditor: isolated, per `audit-routing.md` (usually Opus). Muletto: Haiku (Agent tool, model haiku) for searches, summaries, validations.
+
 ## Model routing (runtime)
 Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Delegated side tasks go to local Qwen (Ollama :11434 / LM Studio :1234) when it can take them; audits follow the routing rule below.
 - Qwen unavailable: Sonnet replaces it; if Sonnet is already the orchestrator, Haiku is used.
@@ -32,7 +37,7 @@ Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Delegate
 4. GATE: show the plan, get explicit user approval (AskUserQuestion) before any edit.
 
 ## Phase 2 — Execution (Builder)
-State `EXECUTION`. Minimal atomic edits (Builder = you; in Codex mode may delegate to `codex exec --full-auto` if the user chose it; then keep `codex` out of the audit order, because the writer never reviews its own diff). Run `validate.sh` on changed files. Then `git diff > .omega/drafts/latest.diff` (include untracked via `git add -N` first).
+State `EXECUTION`. Minimal atomic edits (Builder = the writer of the role tree; you only when the brain is Sonnet; in Codex mode may delegate to `codex exec --full-auto` if the user chose it; then keep `codex` out of the audit order, because the writer never reviews its own diff). Run `validate.sh` on changed files. Then `git diff > .omega/drafts/latest.diff` (include untracked via `git add -N` first).
 
 ## Phase 3 — Adversarial audit
 State `ADVERSARIAL_AUDIT`. Choose the auditor per chunk (`~/.claude/omega/audit-routing.md`), then run `~/.claude/omega/audit.sh <iteration>` with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`: every auditor is isolated, with no memory of the build. Split diffs need every chunk APPROVED. Parse the JSON verdict.

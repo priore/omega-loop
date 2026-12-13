@@ -2,6 +2,12 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-13
+
+### Added
+- Role tree injected by the SessionStart hook in every session: Fable or Opus as brain only coordinate and verify (no code, no side work), the writer is Qwen or Sonnet, the auditor is isolated, Haiku is the muletto. Before, new chats never got it and it had to be retyped.
+- `OMEGA_WRITE=1` for `subagent.sh`: writer mode with Edit/Write (no Bash), Qwen first, Sonnet fallback (never Haiku).
+
 ## [1.6.1] - 2026-12-07
 
 ### Fixed
