@@ -2,6 +2,11 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.2] - 2026-12-13
+
+### Changed
+- Changelog: comparison links for 1.7.x; no code change. Checked before release: syntax of every script, `test_routing.py` (repo and installed copy), the prompt-secrets hook (blocks without `OMEGA_CALL`, skips with `OMEGA_CALL=1`, blocks with `OMEGA_CALL=0`), role tree text per model (brain for Fable and Opus only), `audit.sh` rejecting a diff with a credential before any provider, `OMEGA_WRITE=1` creating a file while the default stays read-only.
+
 ## [1.7.1] - 2026-12-13
 
 ### Fixed
@@ -121,6 +126,9 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
+[1.7.2]: https://github.com/priore/omega-loop/compare/v1.7.1...v1.7.2
+[1.7.1]: https://github.com/priore/omega-loop/compare/v1.7.0...v1.7.1
+[1.7.0]: https://github.com/priore/omega-loop/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/priore/omega-loop/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/priore/omega-loop/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/priore/omega-loop/compare/v1.4.0...v1.5.0
