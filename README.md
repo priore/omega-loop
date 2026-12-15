@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.7.2 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.8.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -430,6 +430,14 @@ The AngularJS check is off by default, to avoid false alarms on other JavaScript
 ```
 
 This file stays on your computer, outside the project. You can also enable it for a single run with `OMEGA_NG=1`.
+
+### Language rules and lint warnings for the reviewer
+
+The isolated reviewer never loads your Claude Code rules, so `audit.sh` hands them over itself. From the file extensions in the diff it picks the rules that apply (`rules_for.sh`) and adds them to the review prompt as an **advisory** section; a short lint of the added lines (empty `catch {}`, suppressed warnings, disabled tests, `--no-verify`) is added the same way. A violation is reported as a flaw; it causes a rejection only when your plan marks the rule mandatory or the defect is about correctness or security.
+
+* Your own rules win: any `~/.claude/rules/*.md` with a `paths: ["**/*.cs"]` frontmatter (a single-line list of double-quoted globs) is used, and replaces the bundled pack file of the same name. The small pack (`omega/rules/`: `csharp.md`, `swift.md`, `javascript.md`) covers the rest. Edit or replace it freely; `OMEGA_RULES_MAX` (default 6000 bytes) caps the size so a local Qwen reviewer still fits its context.
+* Privacy: the matching rule files are part of the prompt, so a remote auditor (Claude, Codex, Ergo, Antigravity) receives them like the diff; the local Qwen does not leave your machine.
+* For a local writer, `OMEGA_WRITE=1 OMEGA_RULES_FOR="a.cs b.cs" subagent.sh "..."` prepends the rules for those files.
 
 ## Security and privacy
 

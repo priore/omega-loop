@@ -2,6 +2,16 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-12-15
+
+### Added
+- Language rules for the auditor: `audit.sh` appends a `## LANGUAGE RULES (advisory)` section chosen from the extensions in the diff (`rules_for.sh`: the bundled pack `omega/rules/` for C#, Swift, JavaScript/TypeScript plus the user's `~/.claude/rules/*.md`, a user file replacing the pack file of the same name; frontmatter `paths:` globs; capped by `OMEGA_RULES_MAX`, default 6000 bytes). Before, only Claude loaded CLAUDE.md and no isolated auditor saw any path-scoped rule.
+- `skills/lint_lazy.py`: a `## LINT WARNINGS (advisory)` section from the added lines (empty `catch {}`, suppressed warnings, disabled tests, `--no-verify`; docs skipped). It never fails the audit.
+- `OMEGA_RULES_FOR="file ..."` with `OMEGA_WRITE=1`: `subagent.sh` prepends the language rules to the writer prompt (a `--bare` Qwen writer loads none).
+
+### Changed
+- `adversary_prompt.md`: the new sections are advisory; REJECT for them only when the PLAN marks the rule mandatory or the defect is about correctness or security. `architect_prompt.md`: no unproven claims about existing code.
+
 ## [1.7.2] - 2026-12-13
 
 ### Changed
@@ -126,6 +136,7 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
+[1.8.0]: https://github.com/priore/omega-loop/compare/v1.7.2...v1.8.0
 [1.7.2]: https://github.com/priore/omega-loop/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/priore/omega-loop/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/priore/omega-loop/compare/v1.6.1...v1.7.0

@@ -16,7 +16,7 @@ Rules: the writer never reviews its own diff. Project CLAUDE.md rules still win 
 
 ## Role tree (mandatory every session; the SessionStart hook injects it)
 - Brain = the model selected in the session. Fable or Opus as brain: coordinator and verifier only, no code, no side work: plan, delegate, read results, verify.
-- Writer: local Qwen if the task fits its context, else Sonnet. `OMEGA_WRITE=1 OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>"` gives it Edit/Write (no Bash; Qwen first, Sonnet fallback), or Agent tool with model sonnet for large edits. Phase 2 Builder = the writer, never the Fable/Opus brain. Sonnet as brain may build itself.
+- Writer: local Qwen if the task fits its context, else Sonnet. `OMEGA_WRITE=1 OMEGA_MAIN_MODEL=<your model> ~/.claude/omega/subagent.sh "<prompt>"` gives it Edit/Write (no Bash; Qwen first, Sonnet fallback; add `OMEGA_RULES_FOR="file ..."` to prepend the language rules for those files), or Agent tool with model sonnet for large edits. Phase 2 Builder = the writer, never the Fable/Opus brain. Sonnet as brain may build itself.
 - Auditor: isolated, per `audit-routing.md` (usually Opus). Muletto: Haiku (Agent tool, model haiku) for searches, summaries, validations.
 
 ## Model routing (runtime)
@@ -33,7 +33,7 @@ Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Delegate
 ## Phase 1 — Recon + Strategy
 1. Read repo rules/docs, detect stack. Validators in `~/.claude/omega/skills/validate.sh <files>` (scad, swift, cs; AngularJS only for repos enabled in `~/.claude/omega/projects.json` or with `OMEGA_NG=1`).
 2. Architect role: Codex mode → `codex exec --sandbox read-only` with `~/.claude/omega/agents/architect_prompt.md`; fallback → do it yourself as architect persona (no code). 
-3. Write `.omega/PLAN.md`: goals, invariants, acceptance criteria, exact proof commands. Quote the project rules and guardrails that apply: the auditor sees only the plan and the diff.
+3. Write `.omega/PLAN.md`: goals, invariants, acceptance criteria, exact proof commands. Quote the project rules and guardrails that apply: the auditor sees only the plan and the diff. `audit.sh` adds the language rules (`~/.claude/rules`, else the bundled pack in `~/.claude/omega/rules`) and lint warnings for the changed files by itself as advisory sections; quote only what must be mandatory.
 4. GATE: show the plan, get explicit user approval (AskUserQuestion) before any edit.
 
 ## Phase 2 — Execution (Builder)

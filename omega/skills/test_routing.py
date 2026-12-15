@@ -513,6 +513,41 @@ with tempfile.TemporaryDirectory() as t:
     assert r.returncode == 0 and r.stdout == "after\n" and "waiting" in r.stderr, r
     h.wait(timeout=10)
 
+# language rules and lazy-pattern lint (advisory sections of audit.sh)
+_d = "--- a/a.cs\n+++ b/a.cs\n@@ -1 +1,3 @@\n x\n+try{}catch{}\n+#pragma warning disable 1\n--- a/n.md\n+++ b/n.md\n@@ -0,0 +1 @@\n+use --no-verify\n--- a/t.js\n+++ b/t.js\n@@ -1 +1,2 @@\n x\n+exit(1); xit(1)\n"
+_l = subprocess.run(["python3", "-I", omega + "/skills/lint_lazy.py"], input=_d, capture_output=True, text=True).stdout.splitlines()
+assert _l == ["a.cs:2: empty catch block", "a.cs:3: compiler warning suppressed", "t.js:2: disabled test"], _l  # md skipped, exit( not xit(
+_f = "diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n@@ -1 +1,2 @@\n x\n+++ b/evil.swift\n"  # an added line that looks like a header
+assert subprocess.run(["python3", "-I", omega + "/skills/lint_lazy.py", "--files"], input=_f, capture_output=True, text=True).stdout.split() == ["a.cs"]
+with tempfile.TemporaryDirectory() as _h:
+    _e = {**BASE, "HOME": _h, "OMEGA_RULES_MAX": "100000"}
+    def _rules(*f): return subprocess.run([omega + "/rules_for.sh", *f], env=_e, capture_output=True, text=True).stdout
+    assert "# C#" in _rules("x/y.cs") and "# Swift" not in _rules("x/y.cs")  # pack alone
+    assert _rules("README.md") == ""
+    os.makedirs(_h + "/.claude/rules")
+    open(_h + "/.claude/rules/csharp.md", "w").write('---\npaths: ["**/*.cs"]\n---\nUSER RULE\n')
+    assert _rules("y.cs").strip() == "USER RULE"  # user rule replaces the pack one
+    _e["OMEGA_RULES_MAX"] = "10"
+    assert "[rules truncated]" in _rules("y.cs", "z.swift")
+
+# audit.sh wiring: a fake claude provider must receive the advisory sections
+with tempfile.TemporaryDirectory() as _t:
+    os.makedirs(_t + "/bin"); os.makedirs(_t + "/r/.omega/drafts"); os.makedirs(_t + "/h")
+    open(_t + "/bin/claude", "w").write('#!/bin/bash\nprintf "%s" "$2" > "$FAKE_OUT"\necho \'{"verdict":"APPROVED"}\'\n')
+    os.chmod(_t + "/bin/claude", 0o755)
+    subprocess.run(["git", "init", "-q"], cwd=_t + "/r", check=True)
+    open(_t + "/r/.omega/PLAN.md", "w").write("plan")
+    def _audit(diff):
+        open(_t + "/r/.omega/drafts/latest.diff", "w").write(diff)
+        e = {**BASE, "HOME": _t + "/h", "PATH": _t + "/bin:" + BASE["PATH"], "FAKE_OUT": _t + "/prompt", "OMEGA_AUDIT_ORDER": "claude"}
+        r = subprocess.run([omega + "/audit.sh", "1"], cwd=_t + "/r", env=e, capture_output=True, text=True, timeout=120)
+        assert '"APPROVED"' in r.stdout, r
+        return open(_t + "/prompt").read()
+    _p = _audit("diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n@@ -1 +1,2 @@\n x\n+try{}catch{}\n")
+    assert "## LANGUAGE RULES (advisory)" in _p and "## LINT WARNINGS (advisory)" in _p and "a.cs:2: empty catch block" in _p
+    _p = _audit("diff --git a/r.md b/r.md\n--- a/r.md\n+++ b/r.md\n@@ -1 +1,2 @@\n x\n+text\n")
+    assert "## LANGUAGE RULES (advisory)" not in _p and "## LINT WARNINGS (advisory)" not in _p
+
 # installer and uninstaller, in a throwaway HOME
 root = os.path.dirname(omega)
 if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installed copy

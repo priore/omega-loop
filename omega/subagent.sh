@@ -6,10 +6,21 @@
 # A busy Qwen (one job at a time) also goes remote, without blocking it.
 # OMEGA_WRITE=1: writer role. Adds Edit/Write (no Bash) and auto-accepts edits in the current folder; the remote
 # fallback is always Sonnet (never Haiku). The caller must audit the resulting diff (writer never reviews its own diff).
+# OMEGA_RULES_FOR="files...": with OMEGA_WRITE=1, prepends the language rules for those files (see rules_for.sh).
 # Set OMEGA_MAIN_MODEL to the orchestrator's model (sonnet|opus|fable) for exact resolution.
 set -u
 O="$(cd "$(dirname "$0")" && pwd)"
 . "$O/lib.sh"
+# OMEGA_RULES_FOR="a.cs b.swift" (with OMEGA_WRITE=1): the language rules for those files are put before the prompt,
+# because a writer started with --bare (Qwen) loads no rules by itself
+if [ "${OMEGA_WRITE:-}" = 1 ] && [ $# -gt 0 ]; then
+  read -ra RF <<<"${OMEGA_RULES_FOR:-}"
+  [ ${#RF[@]} -gt 0 ] && R=$("$O/rules_for.sh" "${RF[@]}" 2>/dev/null </dev/null) || R=""
+  [ -n "$R" ] && set -- "Follow these language rules:
+$R
+
+$1" "${@:2}"
+fi
 resolve() { OMEGA_NOWRITE=1 python3 "$O/skills/fallback_manager.py"; }
 J() { printf '%s' "$S" | python3 -I -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
 # a zero budget forces the non-Qwen delegate

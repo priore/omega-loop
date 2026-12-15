@@ -32,10 +32,24 @@ fi
 DIFF_HASH=$(git hash-object --no-filters "$RUN/diff")
 MODE=$(python3 -I -c 'import json;print(json.load(open(".omega/PROVIDER_STATE.json"))["mode"])')
 [ "${OMEGA_FORCE_FALLBACK:-0}" = 1 ] && MODE=CLAUDE_ISOLATED_FULL_STACK
+# advisory context from the diff alone: language rules for the changed files (user rules, else the pack) and lint
+# warnings on the added lines; both are optional, any failure here just leaves the section out
+CHANGED=$(python3 -I "$O/skills/lint_lazy.py" --files "$RUN/diff" 2>/dev/null)
+RULES=$(printf '%s\n' "$CHANGED" | "$O/rules_for.sh" 2>/dev/null) || RULES=""
+LINT=$(python3 -I "$O/skills/lint_lazy.py" "$RUN/diff" 2>/dev/null | head -n 40) || LINT=""
+EXTRA=""
+[ -n "$RULES" ] && EXTRA="$EXTRA
+## LANGUAGE RULES (advisory)
+$RULES
+"
+[ -n "$LINT" ] && EXTRA="$EXTRA
+## LINT WARNINGS (advisory)
+$LINT
+"
 P="$(cat "$O/agents/adversary_prompt.md")
 
 iteration_round: $IT
-
+$EXTRA
 ## PLAN
 $(cat .omega/PLAN.md 2>/dev/null)
 
