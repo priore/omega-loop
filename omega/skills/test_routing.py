@@ -68,6 +68,8 @@ with tempfile.TemporaryDirectory() as t:
     # fake claude: the local call (--bare) obeys FAKE_QWEN, the remote one always answers
     open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) echo remote-answer;; esac\n')
     open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n')
+    open(t + "/bin/pgrep", "w").write('#!/bin/sh\n[ -n "$FAKE_DT" ] && echo 4242\n')  # the real Draw Things must not decide the tests
+    os.chmod(t + "/bin/pgrep", 0o755)
     os.chmod(t + "/bin/claude", 0o755); os.chmod(t + "/bin/lms", 0o755)
     open(t + "/.omega/drafts/latest.diff", "w").write("x" * 500)
     pfile = t + "/providers.json"  # never the user's real switches
@@ -379,6 +381,9 @@ with tempfile.TemporaryDirectory() as t:
     assert run(ollama, ANTHROPIC_BASE_URL=url, FAKE_LSOF="123").returncode == 75  # other Ollama client
     assert run(ollama, ANTHROPIC_BASE_URL=url).returncode == 0
     assert run(ollama, ANTHROPIC_BASE_URL="http://localhost:1234", FAKE_LSOF="123").returncode == 0
+    r = run(ollama, ANTHROPIC_BASE_URL="http://localhost:1234", FAKE_LSOF="123", FAKE_DT="1")  # client connected to Draw Things
+    assert r.returncode == 75 and "Draw Things" in r.stdout, r
+    assert run(ollama, ANTHROPIC_BASE_URL="http://localhost:1234", FAKE_LSOF="123", FAKE_DT="").returncode == 0  # not running: not busy
 
     for bad in ("abc", "0", "", "9" * 30):  # invalid timeout falls back to the default instead of expiring at once
         assert run(lib('qwen_run "$1" sleep 1', bad)).returncode == 0

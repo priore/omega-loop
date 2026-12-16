@@ -76,6 +76,39 @@ ram_short() {
   [[ "$free" =~ ^[0-9]+$ ]] && ((10#$free < 10#$min))
 }
 
+# true if Draw Things is busy: a client is connected to its API port (idle clients count: safe side) or its CPU is
+# above 5% over a 1s sample. Not running = not busy. Draw Things and Qwen never run together.
+dt_busy() {
+  local pid; pid=$(pgrep -x DrawThings | head -1); [ -n "$pid" ] || return 1
+  if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:7860 -sTCP:ESTABLISHED 2>/dev/null)" ]; then return 0; fi
+  top -l 2 -pid "$pid" -stats cpu 2>/dev/null | tail -1 | awk '{exit !($1+0 > 5)}'
+}
+
+# heavy.sh jobs (Draw Things and others): when memory is short because LM Studio keeps idle models loaded, unload them.
+# One perl process takes the machine lock, checks `lms ps` and unloads while still holding it: a Qwen job (always under
+# the lock) can never start between the check and the unload. A held lock, an unreadable `lms ps` or a model that is
+# generating means: do not unload.
+lms_free_ram() {
+  command -v lms >/dev/null || return 1
+  perl -e '
+    use Fcntl qw(:flock);
+    open($f, ">>", $ARGV[0]) or exit 1;
+    flock($f, LOCK_EX|LOCK_NB) or exit 1;
+    $SIG{ALRM} = sub { kill "KILL", $kid if $kid; exit 1 };  # a hung lms is killed, then the lock is released
+    alarm 40;
+    $kid = open($p, "-|") // exit 1;
+    unless ($kid) { open(STDERR, ">", "/dev/null"); exec "lms", "ps", "--json"; exit 127 }
+    { local $/; $ps = <$p> } close $p; exit 1 if $?;
+    exit 1 unless $ps =~ /\S/ && $ps !~ /^\s*\[\s*\]\s*$/;
+    open($j, "|-", "python3", "-I", "-c", "import json,sys\ntry: d=json.load(sys.stdin)\nexcept Exception: sys.exit(1)\nsys.exit(0 if isinstance(d,list) and d and not any(isinstance(m,dict) and m.get(\"status\")==\"generating\" for m in d) else 1)") or exit 1;
+    print $j $ps; close $j; exit 1 if $?;
+    print STDERR "[omega] unloading idle LM Studio models to free RAM\n";
+    alarm 120;  # the unload is bounded too; the lock stays held until lms is dead or done
+    $kid = fork // exit 1;
+    unless ($kid) { exec "lms", "unload", "--all"; exit 127 }
+    waitpid($kid, 0); exit($? == 0 ? 0 : 1)' "$STATE_DIR/qwen.lock" >/dev/null
+}
+
 # qwen_run <seconds> <command...>: one heavy local job (Qwen, or anything run through heavy.sh) at a time on this
 # machine, with a hard wall-clock cap. Short of memory counts as busy: nothing is started.
 # Lock: kernel flock, inherited by the child, so it lasts exactly as long as the job and can never go stale.
@@ -90,8 +123,13 @@ qwen_run() {
   fi
   command -v "$1" >/dev/null || { echo "qwen skipped: command not found: $1"; return $QWEN_SKIP; }
   mkdir -p "$STATE_DIR" || return $QWEN_SKIP
-  ram_short && { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
+  if ram_short; then
+    { [ "$QWEN_PROBES" = 0 ] && lms_free_ram && sleep 2 && ! ram_short; } ||
+      { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
+  fi
   local server=""; [ "$QWEN_PROBES" = 0 ] || server="${ANTHROPIC_BASE_URL:-}"
+  # Draw Things runs outside the lock: Qwen never starts while it works
+  if [ "$QWEN_PROBES" != 0 ] && dt_busy; then echo "qwen busy: Draw Things is working"; return $QWEN_BUSY; fi
   # the lock cannot see other LM Studio clients: ask the server too
   if [[ "$server" == *:1234* ]] && command -v lms >/dev/null; then
     local ps rc probe="${OMEGA_PROBE_TIMEOUT:-5}"

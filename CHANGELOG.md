@@ -2,6 +2,20 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.9.0] - 2026-12-17
+
+### Added
+
+- **Draw Things and Qwen never run together.** `qwen_run` (`lib.sh`) refuses to start Qwen while Draw Things is busy: a client connected on port 7860 or more than 5% CPU over a 1 s sample. Exit 75, like any busy case.
+- **Idle models freed on demand.** When memory is short and LM Studio keeps idle models loaded, `heavy.sh` runs `lms unload --all` before giving up.
+  - One process takes the machine lock, reads `lms ps --json` and unloads while still holding the lock, so no Qwen job can start in between.
+  - Nothing is unloaded if the lock is held, a model is generating, or `lms ps` cannot be read.
+
+### Changed
+
+- README: Draw Things does not keep its API server setting across restarts (checked in its config database and preferences: no such key). Switch it on after each launch.
+- Limits: a Draw Things left open and idle is not seen as busy; if it holds RAM, Qwen waits on the memory check. The unload is bounded (`lms ps` 40 s, `lms unload` 120 s): a hung `lms` is killed and the lock released.
+
 ## [1.8.0] - 2026-12-15
 
 ### Added
@@ -191,6 +205,7 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
+[1.9.0]: https://github.com/priore/omega-loop/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/priore/omega-loop/compare/v1.7.2...v1.8.0
 [1.7.2]: https://github.com/priore/omega-loop/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/priore/omega-loop/compare/v1.7.0...v1.7.1
