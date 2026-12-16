@@ -6,15 +6,21 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ### Added
 
-- **Draw Things and Qwen never run together.** `qwen_run` (`lib.sh`) refuses to start Qwen while Draw Things is busy: a client connected on port 7860 or more than 5% CPU over a 1 s sample. Exit 75, like any busy case.
+- **Draw Things and Qwen never run together.** `qwen_run` (`lib.sh`) refuses to start Qwen while Draw Things is busy. Exit 75, like any busy case.
+  - Busy means a client connected on port 7860, or more than 5% CPU over a 1 s sample.
+  - Draw Things not running counts as not busy.
+  - Limit: an idle Draw Things left open is not seen as busy; if it holds RAM, Qwen waits on the memory check.
 - **Idle models freed on demand.** When memory is short and LM Studio keeps idle models loaded, `heavy.sh` runs `lms unload --all` before giving up.
-  - One process takes the machine lock, reads `lms ps --json` and unloads while still holding the lock, so no Qwen job can start in between.
+  - One process takes the machine lock, reads `lms ps --json` and unloads while still holding it, so no Qwen job can start in between.
   - Nothing is unloaded if the lock is held, a model is generating, or `lms ps` cannot be read.
+  - Bounded: `lms ps` 40 s, `lms unload` 120 s. A hung `lms` is killed and the lock released.
 
 ### Changed
 
-- README: Draw Things does not keep its API server setting across restarts (checked in its config database and preferences: no such key). Switch it on after each launch.
-- Limits: a Draw Things left open and idle is not seen as busy; if it holds RAM, Qwen waits on the memory check. The unload is bounded (`lms ps` 40 s, `lms unload` 120 s): a hung `lms` is killed and the lock released.
+- **README:** Draw Things does not keep its API server setting across restarts.
+  - Checked in its config database and preferences: no such key.
+  - Switch it on again after each launch.
+- **`test_routing.py`:** a fake `pgrep` keeps the real Draw Things from deciding the tests; new cases for Draw Things busy and not running.
 
 ## [1.8.0] - 2026-12-15
 
