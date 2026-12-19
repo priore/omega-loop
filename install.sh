@@ -21,6 +21,7 @@ rm -rf "$DEST/omega/skills/__pycache__"
 if [ -n "$KEEP" ]; then printf '%s\n' "$KEEP" > "$DEST/omega/projects.json"; else echo '{}' > "$DEST/omega/projects.json"; fi
 put "$SRC/skill/SKILL.md" "$DEST/skills/omega-loop/SKILL.md"
 put "$SRC/commands/omega-providers.md" "$DEST/commands/omega-providers.md"  # /omega-providers; providers.json itself is never touched
+put "$SRC/commands/omega-risk.md" "$DEST/commands/omega-risk.md"  # /omega-risk
 chmod +x "$DEST"/omega/*.sh "$DEST"/omega/skills/*.sh "$DEST"/omega/skills/*.py
 
 # SessionStart hook in settings.json (with backup, idempotent)

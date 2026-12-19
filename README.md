@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.8.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.11.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -14,12 +14,14 @@ flowchart TD
     D -- "low risk, can wait" --> Q["Local Qwen<br/>no API tokens"]
     D -- "ordinary logic" --> S["Sonnet<br/>fast"]
     D -- "security, subtle code" --> O["Opus<br/>very strong"]
+    D -- "effective risk high<br/>(detected automatically)" --> P["Panel<br/>Opus + another vendor"]
     D -- "a miss is very expensive" --> F["Fable<br/>strongest"]
     D -. "cheap second opinion" .-> E["Ergo<br/>Amazon"]
     D -. "second opinion" .-> X["Codex or Antigravity<br/>another vendor"]
     Q --> V{Every part<br/>approved?}
     S --> V
     O --> V
+    P --> V
     F --> V
     E -.-> V
     X -.-> V
@@ -38,6 +40,10 @@ In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the cha
 |---|---|
 | **The writer never reviews itself** | The reviewer is a separate session that never sees the conversation that produced the change. Its job is to find flaws. |
 | **The model adapts to the severity** | A rename and an authentication change do not deserve the same reviewer. The coordinator weighs risk, urgency, size, token budget and the state of your local model. |
+| **Risk detected for you** | A classifier reads the diff and raises auth, crypto, SQL, locks and migrations to high risk on its own. It never lowers a risk; `/omega-risk` sets it by hand. |
+| **High risk gets a panel** | Opus and another vendor review in parallel; one rejection rejects the change, and a failed member (for example a vendor out of quota) is replaced by the next available auditor. The verdict is decided in code, not by a model. |
+| **Weakened tests are caught** | The lint flags removed tests, deleted test files and fewer asserts, and the reviewer asks for a justification. |
+| **Reviews stay on scope** | Real findings outside the plan are logged, not looped on. Correctness and security defects always count. |
 | **Split by risk, pay by risk** | A mixed change can be divided, so only the dangerous part goes to an expensive model. |
 | **Your local model earns its keep** | Qwen in LM Studio or Ollama takes low-risk reviews and read-only side tasks without using API tokens, within limits read live from the server. |
 | **A failed reviewer does not stop the review** | Out of tokens, error or unusable answer: the next provider in the order takes over. If nobody gives a valid verdict, the result is **rejected**, never approved by mistake. |
@@ -65,7 +71,7 @@ Open a **new** Claude Code chat in your project and type:
 <details>
 <summary>What the installer does</summary>
 
-* Copies the files into `~/.claude/` (Claude Code's folder, yours alone), including the `/omega-providers` command.
+* Copies the files into `~/.claude/` (Claude Code's folder, yours alone), including the `/omega-providers` and `/omega-risk` commands.
 * Adds a small startup hook so OMEGA-LOOP is ready in every new chat.
 * Removes the fixed 1.1.0 routing (`opusplan`, Haiku subagents) if present: routing is now resolved at runtime.
 * Tells git to ignore `.omega/` in all your projects, so the work log never ends up in your commits.
@@ -152,6 +158,9 @@ Typical outcomes. This is guidance, not a fixed table:
 | Critical | Large security-critical design, a disputed or repeatedly rejected verdict, the gate before an irreversible release | Fable |
 | Low or ordinary, cheap extra check | Another vendor at a low price; very large parts | Ergo (never for high risk) |
 | Second opinion | A risky part where another vendor's view helps | Codex or Antigravity |
+| High-risk panel | Any part whose effective risk is high (automatic, no choice needed) | Opus plus Codex or Antigravity, or Opus plus Sonnet |
+
+When the effective risk is high, `audit.sh` runs a **panel** on its own: Claude Opus and one other vendor (Codex, else Antigravity; if none is available, Claude Sonnet) review in parallel, each in isolation. The verdict is fixed in code: APPROVED only if at least two members answered, all of them approved and Opus is one of them (otherwise REJECTED); flaws are merged and prefixed with the member name, the security score is the lowest. A member that fails is replaced by the next candidate (Opus, Codex, Antigravity, Sonnet; each at most once, logged as `panel-replace`); if the candidates run out with fewer than two valid answers, the change is rejected. A short plain-language summary of the findings is added to `DECISIONS.log` as `panel-summary`; it never changes the verdict. Qwen and Ergo never sit on the panel, `OMEGA_AUDIT_ORDER` is ignored, and `OMEGA_PANEL=off` turns the panel off. If Claude is switched off or excluded the normal provider order runs (without the excluded providers). The classifier reads at most 2000 characters of each added line: a pattern after column 2000 of one line is not seen (known limit). Limit: if `audit.sh` itself is killed with SIGKILL no cleanup runs and panel members can be left running (INT and TERM stop them).
 
 Around that judgment, the scripts enforce limits on Qwen:
 
@@ -169,7 +178,7 @@ flowchart TD
     N -- "No provider left" --> X([REJECTED])
 ```
 
-Qwen reviews a part only if **all** of these hold: the part was declared low risk, Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
+Qwen reviews a part only if **all** of these hold: the part's effective risk is low (declared and not raised by the classifier, or set with `/omega-risk`), Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
 
 * **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
 * **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock.
@@ -179,7 +188,7 @@ Qwen reviews a part only if **all** of these hold: the part was declared low ris
 
 Limits on the other new reviewers:
 
-* **Ergo** reviews only parts declared low or ordinary risk: in public tests it scores below Sonnet and is weak on long, intricate work.
+* **Ergo** reviews only parts whose effective risk is low or ordinary: in public tests it scores below Sonnet and is weak on long, intricate work.
 * **Antigravity** is an agent that can edit files and is known to hang sometimes. It runs from an empty folder, is stopped after 900 seconds, and its answer is thrown away if the repository changed while it ran (files, commits, branches, git settings and hooks, and `.omega/`; other git-ignored folders, such as build output, are not checked; a check that fails or takes over 5 minutes counts as a change). Stopping the review also stops it. Limits: a child process that detaches itself from Antigravity's process group is not stopped, and Antigravity runs with your rights, so it can change files outside the repository without being noticed.
 
 ### Many projects open at once
@@ -199,7 +208,22 @@ Sessions of different projects share one lock for heavy local work, so they do n
 
 **Role tree (every session, injected by the SessionStart hook):** the selected model is the brain. With Fable or Opus it only coordinates and verifies (no code, no side work). The writer is local Qwen if the task fits its context, else Sonnet (`OMEGA_WRITE=1 subagent.sh`: Edit/Write, no Bash). The auditor is isolated (usually Opus, see audit-routing.md). Haiku is the muletto for side tasks.
 
-Searches, summaries and other read-only tasks go to Qwen if the prompt fits its budget, otherwise to **Sonnet**, or to **Haiku** if Sonnet is already the coordinator. If Qwen is busy, blocked or fails, the remote model takes over.
+**When local Qwen is available** (loaded, idle, not blocked, prompt within budget; otherwise the usual fallback applies), the brain has Qwen produce the work; it neither calls Qwen nor re-checks its output, and verifies only the subordinate's report and the audit verdict. The brain names its own model in the subordinate's prompt, so `subagent.sh` routes as for the brain (`OMEGA_MAIN_MODEL`), not as for the subordinate. The subordinate needs Bash (the default Agent toolset). One subordinate (Agent tool) makes the Qwen call and does the check, the cheapest able to verify: Haiku for mechanical checks, Sonnet when the check means reading the code. If Sonnet is the brain, the subordinate is Haiku, or a Sonnet subagent for code reading. Sonnet as brain builds itself only when Qwen is not available or the task does not fit it. The remote model spends tokens on the check only, not on production. This adds to the audit rules; it does not replace them.
+
+Searches, summaries and other read-only tasks go to Qwen (called by the subordinate, not the brain) if the prompt fits its budget, otherwise to **Sonnet**, or to **Haiku** if Sonnet is already the coordinator. If Qwen is busy, blocked or fails, the remote model takes over.
+
+### Level by task shape
+
+Beyond reviews, the coordinator picks the model level for writers and side tasks from the shape of the task:
+
+| Task | Level |
+|---|---|
+| Repetitive, easy to verify | Haiku (or Qwen when it fits) |
+| Result already known: template, ordinary code, mechanical change | Sonnet |
+| Unknown starting point: analysis, hard logic, design | Opus |
+| Long work where a mistake is costly | Fable, only after Opus fell short |
+
+When a result is not good enough, change **one variable at a time**, in this order: the prompt (add the missing information), then the effort (raise it one level, where the caller exposes it), then the model (one step up). `audit.sh` and `subagent.sh` pass no effort flag, so there the second step is skipped. Risk can still force Opus or Fable on its own. Idea adapted from [riccardobelli.com/modello](https://www.riccardobelli.com/modello/).
 
 <details>
 <summary>Manual overrides</summary>
@@ -210,8 +234,11 @@ You normally never need these.
 |---|---|
 | `OMEGA_AUDIT_ORDER` | Provider order, for example `"claude codex"` |
 | `OMEGA_AUDIT_MODEL` | `sonnet`, `opus` or `fable` for the Claude reviewer |
-| `OMEGA_AUDIT_RISK=low` | Declares a part low risk: required for Qwen to review it |
+| `OMEGA_AUDIT_RISK=low` | Declares a part low risk (or use `/omega-risk low`): required for Qwen to review it |
 | `OMEGA_AUDIT_RISK=normal` | Declares a part ordinary: with `low`, required for Ergo |
+| `OMEGA_PANEL_EXCLUDE` | Providers kept off the high-risk panel, for example `codex` when Codex wrote the change (only `codex`, `antigravity`, `claude` count) |
+| `OMEGA_PANEL=off` | Disables the high-risk panel (Opus plus another vendor or Sonnet); the normal provider order runs |
+| `.omega/RISK` | `low`, `normal` or `high` (set with `/omega-risk`): overrides the variable and the automatic classifier for the project |
 | `OMEGA_DISABLED` | Providers switched off for this run only, for example `"ergo antigravity"` |
 | `AWS_BEARER_TOKEN_BEDROCK`, `OMEGA_ERGO_REGION`, `OMEGA_ERGO_MODEL`, `OMEGA_ERGO_TIMEOUT` | Bedrock API key for Ergo, region (default `us-west-2`), model (default `global.amazon.ergo-1.0`), time cap in seconds (default 900) |
 | `OMEGA_AGY_MODEL`, `OMEGA_AGY_TIMEOUT` | Antigravity model and time cap in seconds (default 900) |
@@ -220,6 +247,8 @@ You normally never need these.
 | `OMEGA_QWEN_RETRY=1` | Lifts the session block, once the cause is fixed |
 
 </details>
+
+The classifier (`omega/skills/risk_classify.py`) reads each diff and raises a declared risk to `high` when it finds auth, crypto, TLS, certificates, secrets, dynamic SQL, deserialization, locks, migrations or destructive commands; it never lowers it. A high result excludes Qwen and Ergo. Override it for a project with `/omega-risk low|normal|high` (`auto` removes the override); the result is logged in `DECISIONS.log` as `risk=... source=file|env|auto`.
 
 Full rule: [omega/audit-routing.md](omega/audit-routing.md).
 
@@ -405,7 +434,14 @@ Codex reads the log in `.omega/` and continues from where you left off. It does 
 
 ## Automatic code checks (what it is tuned for)
 
-Before the reviewer runs, small checks verify simple rules based on file type. OMEGA-LOOP is currently **tuned for the following languages**; any other file type is simply skipped (the independent review still applies to everything).
+Before the reviewer runs, small checks verify simple rules based on file type. Four layers apply, and only the first one is limited to the four languages detailed below; the independent review applies to every file type.
+
+| Layer | What it covers |
+|---|---|
+| **Validators** (errors, run after the write) | Swift, OpenSCAD, C#, AngularJS: detailed below |
+| **Lint warnings** (advisory, given to the reviewer) | C#, JavaScript and TypeScript (`.js`, `.mjs`, `.ts`, `.tsx`, `.jsx`), Swift and Python (empty `catch` or `except: pass`, suppressed warnings, disabled tests); `--no-verify` in any file. In test files, removed tests and asserts too |
+| **Language rules** (advisory, given to the reviewer) | Bundled pack for C#, Swift and JavaScript/TypeScript; any `~/.claude/rules/*.md` of yours adds or replaces a language |
+| **Risk classifier** | Language-independent: reads paths and added lines of any file type |
 
 * **Swift** (`.swift`): enforces modern Swift style.
   * Error: `DispatchQueue.main` is forbidden; use `@MainActor` and native async/await.
@@ -434,7 +470,9 @@ This file stays on your computer, outside the project. You can also enable it fo
 
 ### Language rules and lint warnings for the reviewer
 
-The isolated reviewer never loads your Claude Code rules, so `audit.sh` hands them over itself. From the file extensions in the diff it picks the rules that apply (`rules_for.sh`) and adds them to the review prompt as an **advisory** section; a short lint of the added lines (empty `catch {}`, suppressed warnings, disabled tests, `--no-verify`) is added the same way. A violation is reported as a flaw; it causes a rejection only when your plan marks the rule mandatory or the defect is about correctness or security.
+The isolated reviewer never loads your Claude Code rules, so `audit.sh` hands them over itself. From the file extensions in the diff it picks the rules that apply (`rules_for.sh`) and adds them to the review prompt as an **advisory** section; a short lint of the added lines (empty `catch {}`, suppressed warnings, disabled tests, `--no-verify`) is added the same way. In test files the lint also reads the removed lines: a removed test, a deleted test file or more asserts removed than added is flagged, and the reviewer wants a justification in the plan. A violation is reported as a flaw; it causes a rejection only when your plan marks the rule mandatory or the defect is about correctness or security.
+
+The reviewer may add an optional `out_of_scope_findings` list: real observations the plan does not require. They never cause a rejection; the coordinator logs them in `DECISIONS.log` and does not loop on them (correctness and security defects always stay in `critical_flaws`).
 
 * Your own rules win: any `~/.claude/rules/*.md` with a `paths: ["**/*.cs"]` frontmatter (a single-line list of double-quoted globs) is used, and replaces the bundled pack file of the same name. The small pack (`omega/rules/`: `csharp.md`, `swift.md`, `javascript.md`) covers the rest. Edit or replace it freely; `OMEGA_RULES_MAX` (default 6000 bytes) caps the size so a local Qwen reviewer still fits its context.
 * Privacy: the matching rule files are part of the prompt, so a remote auditor (Claude, Codex, Ergo, Antigravity) receives them like the diff; the local Qwen does not leave your machine.
@@ -456,7 +494,7 @@ The isolated reviewer never loads your Claude Code rules, so `audit.sh` hands th
 ./uninstall.sh
 ```
 
-Removes the files in `~/.claude/` (including `/omega-providers` and your provider switches) and the startup hook. The `.omega/` folders in your projects stay (you can delete them by hand).
+Removes the files in `~/.claude/` (including `/omega-providers`, `/omega-risk` and your provider switches) and the startup hook. The `.omega/` folders in your projects stay (you can delete them by hand).
 
 ## FAQ
 

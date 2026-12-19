@@ -26,12 +26,24 @@ Recommended orders, capability first:
 |---|---|
 | low risk | `qwen ergo claude codex` (`OMEGA_AUDIT_RISK=low`, `OMEGA_AUDIT_MODEL=sonnet`) |
 | ordinary | `claude ergo codex antigravity` (`OMEGA_AUDIT_RISK=normal`, `OMEGA_AUDIT_MODEL=sonnet`) |
-| high risk | `claude` with `opus` / `fable`, then a second opinion in a separate run: `codex` or `antigravity` |
+| high risk | automatic panel (see below); manual: `claude` with `opus` / `fable`, then a second opinion in a separate run: `codex` or `antigravity` |
+
+The effective risk is computed by `audit.sh`: `.omega/RISK` (`/omega-risk low|normal|high|auto`) if present, else `OMEGA_AUDIT_RISK` raised to `high` when `skills/risk_classify.py` finds a risky change in the diff. Auto never lowers it; a high effective risk excludes Qwen and Ergo whatever was declared.
+
+When the effective risk is `high` (and `OMEGA_PANEL` is not `off`), `audit.sh` runs a panel and ignores `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`: candidates in order opus, codex, antigravity, sonnet (only the enabled, available ones); the first two run in parallel. APPROVED needs at least 2 valid members, all APPROVED, and a valid opus vote (fail closed); a failed member is replaced by the next candidate (each candidate at most once, ledger line `panel-replace`); with fewer than 2 valid members when they run out the verdict is REJECTED. Qwen and Ergo never sit on it, and `OMEGA_PANEL_EXCLUDE` (for example `codex` when Codex built the change) removes providers from the candidates. The diff hash is in the final `verdict=` ledger line (members write `mvote=`); `panel-summary` is an informational digest. With claude disabled or excluded the normal order runs, minus the excluded providers.
 
 Split a mixed diff by risk (`git diff -- <paths>`) so only the risky part pays for opus / fable, and independent low-risk chunks can go to Qwen while the rest runs remotely.
 
+## Level by task shape, and escalation
+Writer / muletto / auditor level follows the task, not habit (Haiku, Sonnet, Opus, Fable; cost grows about 2x per step from Sonnet up):
+- Repetitive, easy to verify: `haiku` (or Qwen when it fits).
+- Result already known (template, ordinary code, mechanical change): `sonnet`.
+- Unknown starting point (analysis, hard logic, design): `opus`.
+- Long work where a mistake is costly: `fable`, only after `opus` fell short.
+When a result is not good enough, change **one variable at a time**, in this order: (1) prompt: missing info, add it and rerun; (2) effort: steps or checks skipped, raise it one level (only where the caller exposes it: Agent tool / session; `audit.sh` and `subagent.sh` pass no effort flag, so there go to step 3); (3) model: it tried but fell short, move up one model. Do not jump to a bigger model first. Risk (above) can still force opus / fable on its own.
+
 ## Hard limits (not negotiable)
-- High-risk chunks are never approved by Qwen alone. Ergo never reviews them: `audit.sh` runs it only with `OMEGA_AUDIT_RISK=low` or `normal`.
+- High-risk chunks are never approved by Qwen alone. Ergo never reviews them: `audit.sh` runs it only when the effective risk is `low` or `normal` (`.omega/RISK`, else `OMEGA_AUDIT_RISK` raised by `risk_classify.py`).
 - Antigravity (`agy`) is an agent that may edit its workspace in headless mode and has a known hang (upstream issue #318): `audit.sh` runs it from an empty private folder, kills its process group at `OMEGA_AGY_TIMEOUT` (default 900 s), runs it only inside a git work tree, and discards its answer if the repository changed during the run. Limit: a child process that detaches itself from that group is not killed and could still write after the check. The empty folder is not a sandbox: agy runs with your user's rights and can write outside the repository ($HOME, `~/.gitconfig`, `~/.claude`); those changes are not detected. Its login cannot be checked in advance: sign in once with an interactive `agy`.
 - Ergo is called directly on Bedrock's OpenAI-compatible endpoint with the Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` (no proxy, no extra tool). Key not set: skipped. Detection makes no network call; the key is sent only to `https://bedrock-runtime.<OMEGA_ERGO_REGION>.amazonaws.com` when Ergo reviews, and redirects are not followed.
 - Providers switched off by the user (`/omega-providers`, `providers.json`, `OMEGA_DISABLED`) are skipped, whatever the order: route around them.
@@ -63,9 +75,9 @@ Always set the order explicitly (without it the default is `codex qwen claude`, 
     OMEGA_AUDIT_ORDER="claude codex" OMEGA_AUDIT_MODEL=sonnet ~/.claude/omega/audit.sh <it>        # or opus, fable
     OMEGA_AUDIT_ORDER="codex" ~/.claude/omega/audit.sh <it>                                        # second opinion
 
-- Ergo needs `OMEGA_AUDIT_RISK=low` or `normal` and `AWS_BEARER_TOKEN_BEDROCK`; `OMEGA_ERGO_REGION` (default `us-west-2`) and `OMEGA_ERGO_MODEL` (default `global.amazon.ergo-1.0`) are optional, `OMEGA_ERGO_TIMEOUT` caps the call (default 900 s).
+- Ergo needs an effective risk of `low` or `normal` (`.omega/RISK`, else `OMEGA_AUDIT_RISK` raised by `risk_classify.py`) and `AWS_BEARER_TOKEN_BEDROCK`; `OMEGA_ERGO_REGION` (default `us-west-2`) and `OMEGA_ERGO_MODEL` (default `global.amazon.ergo-1.0`) are optional, `OMEGA_ERGO_TIMEOUT` caps the call (default 900 s).
 - Antigravity: `OMEGA_AGY_MODEL` picks the model (`agy models` lists them), `OMEGA_AGY_TIMEOUT` caps the run.
-- Qwen runs only with `OMEGA_AUDIT_RISK=low`, your explicit statement that the chunk is not high risk. Without it the script skips Qwen, whatever the order (default order included).
+- Qwen runs only when the effective risk is `low` (`.omega/RISK`, else `OMEGA_AUDIT_RISK=low` that `risk_classify.py` did not raise), your explicit statement that the chunk is not high risk. Without it the script skips Qwen, whatever the order (default order included).
 - On macOS prefix long or local runs with `caffeinate -i`: machine sleep stretches a run by hours.
 - `OMEGA_AUDIT_MODEL` applies to the `claude` provider, also when it is the fallback: set it to what the chunk deserves.
 - `OMEGA_QWEN_TIMEOUT` (default 900 s) caps a Qwen run; lower it when something may start waiting on the result.

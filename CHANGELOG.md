@@ -2,6 +2,51 @@
 
 All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [1.11.0] - 2026-12-19
+
+### Added
+
+- **Test integrity lint.** `lint_lazy.py` also reads the removed lines of test files.
+  - Advisory hits in the same LINT WARNINGS section: removed test declarations, deleted test files, more asserts removed than added.
+  - Go `func Test...` declarations are recognised too.
+  - The forged-header protection and the existing output are unchanged. The reviewer prompt asks for a plan justification, and rejects only if the removal hides a correctness defect.
+- **Scope control.** The reviewer may return an optional `out_of_scope_findings` array.
+  - It never affects the verdict, which depends only on `critical_flaws`. Correctness and security defects always go in `critical_flaws`.
+  - The coordinator logs them with a reason in `DECISIONS.log` and does not loop on them. `audit.sh` is unchanged (covered by a test).
+- **Automatic risk and `/omega-risk`.** `omega/skills/risk_classify.py` reads the diff and prints `high <reason>` (auth, crypto, TLS, certificates, secrets, dynamic SQL, deserialization, locks, migrations, destructive commands, in changed paths or added lines) or `normal`. It never lowers risk.
+  - `audit.sh` computes the effective risk: `.omega/RISK` (`low`, `normal` or `high`) if valid, else the declared `OMEGA_AUDIT_RISK` raised by the classifier. Qwen and Ergo read it through their existing checks, so an auto-high excludes both.
+  - New command `/omega-risk low|normal|high|auto` writes or removes `.omega/RISK` in the current project. Installed and removed by `install.sh` and `uninstall.sh`.
+  - Each audit logs `risk=<effective> source=<file|env|auto> <reason>` in `DECISIONS.log`. Nothing declared and nothing found stays undeclared, so Qwen and Ergo are skipped as before.
+  - Limit: the classifier is keyword based; it can miss a risky change or flag a harmless one. `/omega-risk` is the override.
+- **High-risk panel with fixed synthesis.** When the effective risk is high, `audit.sh` runs Claude Opus plus one other vendor (Codex, else Antigravity, else Claude Sonnet) in parallel, each isolated.
+  - Verdict in code: APPROVED only with at least 2 valid members, all APPROVED, and a valid `claude:opus` vote (fail closed); a failed member (for example a vendor out of quota) is replaced by the next candidate in the order Opus, Codex, Antigravity, Sonnet, each used at most once and logged as `panel-replace failed=<member> with=<member>`; if the candidates run out with fewer than 2 valid members the verdict is REJECTED. Flaws, remediations and out-of-scope findings are merged, deduplicated and prefixed `[member]`; the security score is the minimum.
+  - Ledger: member lines use `mvote=` only; one final line with `provider=panel` carries `verdict=` and the diff hash, so the coordinator reads the hash from it.
+  - An informational `panel-summary` line (one Sonnet call, 60 s cap, sanitised) is added; its failure is ignored and it never changes the verdict.
+  - `OMEGA_PANEL_EXCLUDE` (space-separated `codex`, `antigravity`, `claude`; anything else ignored) keeps providers off the panel and out of the replacements, so a Codex builder never reviews its own change; with fewer than 2 candidates left the normal rules apply.
+  - Excluded providers are also skipped by the normal provider order at high risk. Limit: `risk_classify.py` reads at most 2000 characters of each added line, so a pattern after column 2000 of one line is not seen.
+  - The risk classifier matches keywords inside identifiers (`db_password`, `clientSecret`, `access_token`, `aes_encrypt`, `self._lock`); over-flagging (for example `tokenizer`) is the accepted trade-off.
+  - `OMEGA_PANEL=off` disables it. Qwen and Ergo are never members, `OMEGA_AUDIT_ORDER` is ignored, Claude switched off falls back to the normal order.
+  - Limit: a Claude member has no time cap (as before for a single Claude audit); a member that hangs holds the panel.
+  - Limit: if `audit.sh` is SIGKILLed no trap runs and panel members are left orphaned (INT and TERM stop them). The risk classifier's path words match as prefixes of a path segment (`author.py` counts as `auth`): it can over-flag (documented limit).
+- **Model level by task shape, and one-variable escalation.** New section in `omega/audit-routing.md`, mirrored in the README.
+  - Repetitive and easy to verify: Haiku (or Qwen). Result already known: Sonnet. Unknown starting point: Opus. Long and costly to get wrong: Fable, after Opus.
+  - A weak result changes one variable at a time: prompt, then effort, then model.
+  - Limit: `audit.sh` and `subagent.sh` pass no effort flag, so the effort step applies only where the caller exposes it (Agent tool, session).
+
+## [1.10.0] - 2026-12-18 (shipped together with 1.11.0, no separate tag)
+
+### Added
+
+- **Qwen produces, a subordinate checks.** When local Qwen is available, the brain has Qwen produce the work and never checks that output itself.
+  - Call and check go together to one subordinate: Haiku for mechanical checks, Sonnet when the check means reading the code.
+  - The remote model spends tokens on the check only, not on production.
+  - Added to the role tree (SessionStart hook), the skill, the README and the specification. The audit rules are unchanged.
+  - The Writer and Muletto lines and the skill routing section now say the subordinate makes the Qwen call. The brain runs `subagent.sh` itself only when Qwen is not available.
+  - The brain no longer re-checks Qwen output: it verifies only the subordinate's report and the audit verdict. It passes its own model name in the subordinate's prompt (`OMEGA_MAIN_MODEL`).
+  - A Sonnet brain builds itself only when Qwen is not available or the task does not fit it.
+
 ## [1.9.0] - 2026-12-17
 
 ### Added
@@ -211,6 +256,9 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
+[Unreleased]: https://github.com/priore/omega-loop/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/priore/omega-loop/compare/v1.9.0...v1.11.0
+[1.10.0]: https://github.com/priore/omega-loop/compare/v1.9.0...v1.11.0
 [1.9.0]: https://github.com/priore/omega-loop/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/priore/omega-loop/compare/v1.7.2...v1.8.0
 [1.7.2]: https://github.com/priore/omega-loop/compare/v1.7.1...v1.7.2
