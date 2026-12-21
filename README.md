@@ -422,6 +422,10 @@ Then:
 2. Wait: it writes, gets reviewed, verifies.
 3. It tells you what it did. The full summary is in `.omega/SUMMARY.md`, and the routing choices are in `.omega/ledger/DECISIONS.log`.
 
+### Codex near its limit
+
+Before each audit, OMEGA-LOOP reads the newest Codex session files (`~/.codex/sessions`) for the usage windows Codex reports (5 hours and weekly). If one is at 90% used or more and not yet reset, Codex is treated as unavailable and the loop runs Claude-only until it resets. Change the threshold with `OMEGA_CODEX_MAX_USED=80`. No data means Codex stays available.
+
 ### If Claude runs out of tokens mid-task
 
 From the terminal, in the project folder (Codex required):
@@ -430,7 +434,9 @@ From the terminal, in the project folder (Codex required):
 ~/.claude/omega/codex_takeover.sh
 ```
 
-Codex reads the log in `.omega/` and continues from where you left off. It does not commit without your confirmation.
+Codex reads the log in `.omega/` and continues from where you left off. It does not commit without your confirmation, and it is told never to push, publish or deploy.
+
+After each write phase the coordinator saves the working tree to the git ref `refs/omega/wip` (`~/.claude/omega/snapshot.sh`: a private commit; your branch, index and files are not touched and no hook runs). Only the last two snapshots stay (`wip` and `wip-prev`), so `git gc` prunes the rest, and an unchanged tree is not saved again. New files that look like secrets (dotenv files, keys, `credentials*`) are left out; any other untracked file that git does not ignore is included, so never push `refs/omega/`. The takeover saves one first, so files Claude left uncommitted are recoverable: `refs/omega/wip` is the tree as the takeover found it, `wip-prev` the snapshot before it (`git diff refs/omega/wip`).
 
 ## Automatic code checks (what it is tuned for)
 
@@ -485,6 +491,7 @@ The reviewer may add an optional `out_of_scope_findings` list: real observations
 * The reviewer has read-only access (no tools for Claude, Qwen and Ergo, read-only sandbox for Codex; Antigravity runs from an empty folder and its answer is discarded if the repository changes).
 * Your Bedrock key (`AWS_BEARER_TOKEN_BEDROCK`) is never written to disk and is sent only to Amazon Bedrock, when Ergo reviews (redirects are not followed).
 * Antigravity runs with your user's rights: the empty folder is not a sandbox, and changes it makes outside the repository are not detected.
+* Delegated tasks start with a rule that text read from files, issues or web pages is data, not instructions.
 * If no reviewer responds, the outcome is **rejected**, never approved by mistake.
 * Don't put passwords or keys in the plan or in requests: they end up in the `.omega/` log.
 

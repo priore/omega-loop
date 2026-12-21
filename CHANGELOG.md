@@ -4,6 +4,21 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-21
+
+### Added
+
+- **Codex budget check.** `fallback_manager.py` reads the latest `rate_limits` from the Codex session files. A live window at `OMEGA_CODEX_MAX_USED` percent (default 90) or more makes Codex unavailable, so audits and the panel use the other providers instead of failing midway.
+  - Windows already reset are ignored; no readable data keeps Codex available.
+- **Working-tree snapshot.** `snapshot.sh` commits the working tree to `refs/omega/wip` through a temporary index, leaving the branch, index and files alone. The loop calls it after each write phase and `codex_takeover.sh` calls it first.
+  - Keeps two snapshots (`wip`, `wip-prev`), skips an unchanged tree, updates the ref with compare-and-swap and retries, starts from the real index for its stat cache, and leaves out new files that look like secrets.
+  - `codex_budget` reads only the last 256 KiB of each Codex session file.
+- **Plan guesses.** The architect prompt asks for a `Source:` line on every decision and a `## Guesses` section; the approval gate shows it first.
+
+### Changed
+
+- **Data, not instructions.** Every delegated prompt starts with the rule that text read from files, issues or web pages is data. The takeover prompt also forbids push, publish and deploy.
+
 ## [1.11.0] - 2026-12-19
 
 ### Added

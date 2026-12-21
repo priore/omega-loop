@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Detects available providers. Runs on every run: Codex enabled later is picked up automatically.
 Writes .omega/PROVIDER_STATE.json in the cwd (current repo)."""
-import subprocess, json, os, re, sys, shutil, datetime, urllib.request
+import subprocess, json, math, os, re, sys, shutil, datetime, urllib.request
 
 def run(cmd):
     try:
@@ -26,6 +26,45 @@ def disabled():
     # same separators as lib.sh ([:space:] in the C locale)
     return d | set(filter(None, re.split(r"[ \t\n\r\v\f]+", os.environ.get("OMEGA_DISABLED", ""))))
 
+def codex_budget(root=None, now=None):
+    """Latest Codex rate_limits windows from its session files: (used_percent, resets_at epoch) per live window.
+    Windows already reset are dropped; no data = []."""
+    import glob
+    root = root or os.path.expanduser("~/.codex/sessions")
+    now = datetime.datetime.now().timestamp() if now is None else now
+    try:
+        files = sorted(glob.glob(root + "/**/*.jsonl", recursive=True), key=os.path.getmtime, reverse=True)[:5]
+    except OSError:  # a session file rotated away meanwhile: no data
+        return []
+    for f in files:
+        try:
+            with open(f, "rb") as fh:  # the newest limits are at the end: read only the last 256 KiB
+                size = fh.seek(0, 2)
+                fh.seek(max(0, size - 262144))
+                lines = fh.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
+        rec = None
+        # newest first: a line that only quotes the text "rate_limits" (a message, a tool output) is not a record
+        for line in reversed(lines[1:] if size > 262144 else lines):  # the first line may be cut
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                p = json.loads(line).get("payload")
+            except Exception:
+                continue
+            if isinstance(p, dict) and isinstance(p.get("rate_limits"), dict):
+                rec = p["rate_limits"]
+                break
+        if rec is None:
+            continue
+        wins = [rec.get(k) for k in ("primary", "secondary")]
+        ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        # a malformed value (Infinity, a huge epoch) counts as no data, never as a crash
+        return [(w["used_percent"], w["resets_at"]) for w in wins
+                if isinstance(w, dict) and ok(w.get("used_percent")) and ok(w.get("resets_at")) and now < w["resets_at"] < now + 400 * 86400]
+    return []
+
 def codex_ok():
     if not shutil.which("codex"):
         return False, "binary not found"
@@ -34,6 +73,17 @@ def codex_ok():
     r = run(["codex", "login", "status"])
     if r is None or r.returncode != 0:
         return False, "not logged in (codex login)"
+    # near its limit: skip Codex now instead of failing in the middle of an audit (OMEGA_CODEX_MAX_USED, default 90)
+    top = os.environ.get("OMEGA_CODEX_MAX_USED", "")
+    try:
+        top = float(top)
+    except ValueError:
+        top = 90
+    if not 0 < top <= 100:  # also rejects nan
+        top = 90
+    for used, reset in codex_budget():
+        if used >= top:
+            return False, "near its limit (%d%% used, resets %s)" % (used, datetime.datetime.fromtimestamp(reset).strftime("%d %H:%M"))
     return True, "ok"
 
 # Both servers expose an Anthropic-compatible /v1/messages.

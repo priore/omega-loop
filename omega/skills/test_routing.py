@@ -2,7 +2,7 @@
 """Self-check for the Qwen context budget: python3 omega/skills/test_routing.py"""
 import os
 import json, re, shutil, subprocess, tempfile, time
-from fallback_manager import delegate, disabled, ergo_config, lmstudio_pick, max_prompt_bytes, ollama_pick
+from fallback_manager import codex_budget, delegate, disabled, ergo_config, lmstudio_pick, max_prompt_bytes, ollama_pick
 
 os.environ.pop("OMEGA_QWEN_MAX_BYTES", None)
 assert max_prompt_bytes(78336) == 91392
@@ -23,6 +23,27 @@ assert delegate("opus", q, q["max_prompt_bytes"] + 1) == "sonnet"
 assert delegate("claude-sonnet", q, 10**6) == "haiku"
 assert delegate("opus", {**q, "max_prompt_bytes": 0}, 0) == "sonnet"  # unknown context
 import contextlib, io
+with tempfile.TemporaryDirectory() as d:  # Codex budget: live windows only, newest file with data wins
+    def rl(p, s_=None):
+        return json.dumps({"payload": {"rate_limits": {"primary": p, "secondary": s_}}}) + "\n"
+    assert codex_budget(d, 1000) == []  # no files
+    open(d + "/a.jsonl", "w").write(rl({"used_percent": 95.0, "resets_at": 500}, {"used_percent": 40, "resets_at": 2000}))
+    assert codex_budget(d, 1000) == [(40, 2000)]  # the reset window is dropped
+    open(d + "/z.jsonl", "w").write('{"payload":{"rate_limits":{"primary":{"used_percent":Infinity,"resets_at":Infinity},"secondary":{"used_percent":9,"resets_at":1e30}}}}\n')
+    assert codex_budget(d, 1000) == []  # malformed numbers are no data, not a crash
+    os.remove(d + "/z.jsonl")
+    assert codex_budget(d) == []  # default now (the sample resets are in 1970)
+    quote = json.dumps({"payload": {"type": "message", "content": 'see "rate_limits"'}}) + "\n"
+    open(d + "/a.jsonl", "a").write('not json "rate_limits"\n' + quote)
+    assert codex_budget(d, 1000) == [(40, 2000)]  # lines that only quote the text are not records
+    open(d + "/a.jsonl", "w").write(rl({"used_percent": 95.0, "resets_at": 2000}) + quote)
+    assert codex_budget(d, 1000) == [(95.0, 2000)]  # a quoting line after the real record must not hide it
+    os.utime(d + "/a.jsonl", (1, 1))
+    open(d + "/b.jsonl", "w").write(rl({"used_percent": 10, "resets_at": 2000}))
+    assert codex_budget(d, 1000) == [(10, 2000)]  # newest file with limits wins
+    open(d + "/c.jsonl", "w").write(quote)  # newest file has no record: the next one is read
+    os.utime(d + "/b.jsonl", (5, 5)); os.utime(d + "/a.jsonl", (3, 3))
+    assert codex_budget(d, 1000) == [(10, 2000)]
 for k in ("AWS_BEARER_TOKEN_BEDROCK", "OMEGA_ERGO_REGION", "OMEGA_ERGO_MODEL"): os.environ.pop(k, None)
 assert ergo_config() is None  # no Bedrock key: not available, nothing probed
 os.environ["AWS_BEARER_TOKEN_BEDROCK"] = "k"
@@ -720,4 +741,22 @@ if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installe
         script("uninstall.sh")
         assert not os.path.exists(home + "/.claude/omega") and "session_start" not in open(settings).read()
         assert not os.path.exists(home + "/.claude/commands/omega-providers.md") and not os.path.exists(home + "/.claude/commands/omega-risk.md")
+with tempfile.TemporaryDirectory() as d:  # snapshot.sh: no hook runs, new secret-looking files stay out, a repeat is deduplicated
+    snap = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "snapshot.sh"))
+    g = lambda *a: subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=t", *a], cwd=d, capture_output=True, text=True, check=True).stdout.strip()
+    g("init", "-q"); open(d + "/f", "w").write("a"); g("add", "f"); g("commit", "-qm", "f")
+    hook = d + "/.git/hooks/post-index-change"
+    open(hook, "w").write("#!/bin/sh\ntouch %s/MARK\n" % d); os.chmod(hook, 0o755)
+    for n in ("new.txt", ".env", "k.pem", "[x].key"): open(d + "/" + n, "w").write("x")
+    run = lambda: subprocess.run(["bash", snap], cwd=d, capture_output=True, text=True, check=True).stdout.strip()
+    os.mkdir(d + "/sub"); open(d + "/sub/.env", "w").write("x"); open(d + "/sub/ok.txt", "w").write("x")
+    before = (g("rev-parse", "HEAD"), open(d + "/.git/index", "rb").read())
+    env = {**os.environ, "GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_NAME": "", "GIT_COMMITTER_EMAIL": "", "HOME": d}
+    c = subprocess.run(["bash", snap], cwd=d + "/sub", capture_output=True, text=True, check=True, env=env).stdout.strip()  # from a subfolder, no identity
+    assert not os.path.exists(d + "/MARK"), "a repository hook ran"
+    assert before == (g("rev-parse", "HEAD"), open(d + "/.git/index", "rb").read())  # HEAD and the real index untouched
+    assert g("ls-tree", "-r", "--name-only", c).split("\n") == ["f", "new.txt", "sub/ok.txt"]
+    assert run() == c  # same tree: not saved again
+    open(d + "/f", "w").write("b"); c2 = run()
+    assert c2 != c and g("rev-parse", "refs/omega/wip-prev") == c
 print("ok")
