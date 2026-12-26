@@ -1,6 +1,6 @@
 # OMEGA-LOOP
 
-Version 1.11.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.13.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
@@ -45,7 +45,7 @@ In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the cha
 | **Weakened tests are caught** | The lint flags removed tests, deleted test files and fewer asserts, and the reviewer asks for a justification. |
 | **Reviews stay on scope** | Real findings outside the plan are logged, not looped on. Correctness and security defects always count. |
 | **Split by risk, pay by risk** | A mixed change can be divided, so only the dangerous part goes to an expensive model. |
-| **Your local model earns its keep** | Qwen in LM Studio or Ollama takes low-risk reviews and read-only side tasks without using API tokens, within limits read live from the server. |
+| **Your local model earns its keep** | Qwen in LM Studio, Ollama or Magnitude takes low-risk reviews and read-only side tasks without using API tokens, within limits read live from the server. |
 | **A failed reviewer does not stop the review** | Out of tokens, error or unusable answer: the next provider in the order takes over. If nobody gives a valid verdict, the result is **rejected**, never approved by mistake. |
 | **Approval is tied to the exact change** | The log records the hash of the reviewed diff. Any later edit voids the approval. |
 | **Work survives interruptions** | State, plan and decisions stay in `.omega/`, so the work can resume, even with Codex in place of Claude. |
@@ -92,7 +92,7 @@ It is safe to re-run to update. Before changing Claude Code's settings it saves 
 
 The coordinator normally writes the code too. Every review starts in a fresh session with no memory of the build.
 
-Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234) or Ollama (port 11434), Amazon Ergo directly on Bedrock, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
+Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234), Ollama (port 11434) or Magnitude (port 10100, used only when port 1234 does not answer), Amazon Ergo directly on Bedrock, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
 
 ### Keys and sign-in for each model
 
@@ -107,6 +107,7 @@ Only Claude is required. Set up the others when you want them; each is picked up
 1. Install [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.com).
 2. Download a model whose name contains "qwen" (in LM Studio from the search tab; in Ollama with `ollama pull <qwen model>`).
 3. Start the server: in LM Studio, *Developer* → *Start Server* (port 1234); Ollama serves on port 11434 by itself.
+4. Optional, [Magnitude](https://magnitude.dev/download): install it and let it serve on port 10100. OMEGA-LOOP uses it only when port 1234 does not answer.
 
 **Codex (OpenAI).**
 1. Install the [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`).
@@ -181,7 +182,7 @@ flowchart TD
 Qwen reviews a part only if **all** of these hold: the part's effective risk is low (declared and not raised by the classifier, or set with `/omega-risk`), Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
 
 * **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
-* **One Qwen job at a time** on the machine, across all sessions. A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock.
+* **One Qwen job at a time** on the machine, across all sessions (through Magnitude: one at a time on its own lock, see below). A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock.
 * **Timeout:** 900 seconds by default. After a failure Qwen is out for the session (4 hours if there is no session id); being skipped or busy does not block it.
 * **Sized on your machine:** Qwen reviews are logged with context, size, time and outcome, so later parts can be sized from measured speed.
 * **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration. Ergo and Antigravity run only when named.
@@ -197,11 +198,15 @@ Sessions of different projects share one lock for heavy local work, so they do n
 
     ~/.claude/omega/heavy.sh <timeout-seconds> <command...>
 
-* Local Qwen and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
+* Local Qwen (not through Magnitude) and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
 * Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off).
 * Every new session is told to use it for image generation, TTS, VM boot, big builds and local model batches. Chats already open before the install are not told: tell them, or open new ones.
 * It takes turns between jobs and does not close apps: an app left open still uses RAM, so quit what you are not using. The one exception: when memory is short and LM Studio keeps idle models loaded, `heavy.sh` unloads them (`lms unload --all`), only if no job holds the lock and nothing is generating.
-* Draw Things and local Qwen never run together. Qwen is not started while Draw Things has a client connected on port 7860 or uses more than 5% CPU (exit 75). `heavy.sh` jobs do not run the Qwen probes (a session running on a local model would count itself as busy). Draw Things does not keep its API server setting across restarts: switch it on again after each launch (Settings, filter All, API Server, HTTP, port 7860).
+* Draw Things and local Qwen never run together, except with Magnitude. Qwen is not started while Draw Things has a client connected on port 7860 or uses more than 5% CPU (exit 75). `heavy.sh` jobs do not run the Qwen probes (a session running on a local model would count itself as busy). Draw Things does not keep its API server setting across restarts: switch it on again after each launch (Settings, filter All, API Server, HTTP, port 7860).
+* **Qwen through Magnitude** (port 10100) runs at the same time as Godot, Draw Things and `heavy.sh` jobs:
+  * omega does not check memory or Draw Things for it: Magnitude rechecks available memory before each load and shuts a model down when free memory gets dangerously low ([Magnitude](https://github.com/magnitudedev/magnitude), [inference docs](https://docs.magnitude.dev/inference)).
+  * Still one Qwen job at a time: Magnitude jobs use their own lock, separate from the one `heavy.sh` uses.
+  * Limit: `heavy.sh` jobs still wait while macOS memory is short, including the memory used by a loaded Magnitude model.
 * Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; a command's own exit code 124 or 130 looks like a timeout or an interruption, and its own 75 or 90 is reported as 1.
 
 ### Side tasks: a simple rule

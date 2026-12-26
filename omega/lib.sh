@@ -63,6 +63,15 @@ qwen_block() {
   find "$STATE_DIR" -name 'qwen.blocked.*' -mtime +7 -exec rm -f {} + 2>/dev/null || true  # old sessions
 }
 
+# qwen_settings <url> <context> [file-read max]: claude --settings JSON for a local Qwen call. The env block of
+# ~/.claude/settings.json overrides the process environment, so the local call passes its variables this way.
+qwen_settings() {
+  python3 -I -c 'import json,sys
+d={"ANTHROPIC_BASE_URL":sys.argv[1],"ANTHROPIC_AUTH_TOKEN":"local","ANTHROPIC_API_KEY":"","CLAUDE_CODE_MAX_CONTEXT_TOKENS":sys.argv[2]}
+if len(sys.argv)>3: d["CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS"]=sys.argv[3]
+print(json.dumps({"env":d}))' "$@"
+}
+
 # true when the machine is short of memory: macOS pressure above normal, or free memory under OMEGA_MIN_FREE_PCT
 # percent (default 10, 0 disables the check). A probe that cannot be read does not block.
 ram_short() {
@@ -77,7 +86,7 @@ ram_short() {
 }
 
 # true if Draw Things is busy: a client is connected to its API port (idle clients count: safe side) or its CPU is
-# above 5% over a 1s sample. Not running = not busy. Draw Things and Qwen never run together.
+# above 5% over a 1s sample. Not running = not busy. Draw Things and Qwen never run together (except with Magnitude).
 dt_busy() {
   local pid; pid=$(pgrep -x DrawThings | head -1); [ -n "$pid" ] || return 1
   if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:7860 -sTCP:ESTABLISHED 2>/dev/null)" ]; then return 0; fi
@@ -115,6 +124,8 @@ lms_free_ram() {
 # Cap: SIGKILL to the whole process group (the child may trap SIGALRM or spawn processes).
 # Exit: the command's status, 124 on timeout, 130 if interrupted, QWEN_BUSY if another job holds the lock
 # or memory is short.
+# Magnitude (URL on :10100, QWEN_PROBES != 0) manages memory itself: its Qwen skips the memory and Draw Things
+# checks, runs beside Godot, Draw Things and heavy.sh jobs, and takes its own lock (one Magnitude job at a time).
 qwen_run() {
   local secs="$1"; shift
   # digits only and not zero, otherwise perl would expire the job at once
@@ -123,13 +134,15 @@ qwen_run() {
   fi
   command -v "$1" >/dev/null || { echo "qwen skipped: command not found: $1"; return $QWEN_SKIP; }
   mkdir -p "$STATE_DIR" || return $QWEN_SKIP
-  if ram_short; then
+  local magnitude=0 lock="$STATE_DIR/qwen.lock"
+  if [ "$QWEN_PROBES" != 0 ] && [[ "${ANTHROPIC_BASE_URL:-}" == *:10100* ]]; then magnitude=1; lock="$STATE_DIR/qwen.magnitude.lock"; fi
+  if [ "$magnitude" = 0 ] && ram_short; then
     { [ "$QWEN_PROBES" = 0 ] && lms_free_ram && sleep 2 && ! ram_short; } ||
       { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
   fi
   local server=""; [ "$QWEN_PROBES" = 0 ] || server="${ANTHROPIC_BASE_URL:-}"
-  # Draw Things runs outside the lock: Qwen never starts while it works
-  if [ "$QWEN_PROBES" != 0 ] && dt_busy; then echo "qwen busy: Draw Things is working"; return $QWEN_BUSY; fi
+  # Draw Things runs outside the lock: Qwen never starts while it works (not with Magnitude)
+  if [ "$QWEN_PROBES" != 0 ] && [ "$magnitude" = 0 ] && dt_busy; then echo "qwen busy: Draw Things is working"; return $QWEN_BUSY; fi
   # the lock cannot see other LM Studio clients: ask the server too
   if [[ "$server" == *:1234* ]] && command -v lms >/dev/null; then
     local ps rc probe="${OMEGA_PROBE_TIMEOUT:-5}"
@@ -188,5 +201,5 @@ qwen_run() {
     $rc = $st & 127 ? 1 : $st >> 8;
     # busy and skip are reserved: coming from the job they are plain failures
     exit($rc == $busy || $rc == $skip ? 1 : $rc)
-  ' "$STATE_DIR/qwen.lock" "$QWEN_BUSY" "$QWEN_SKIP" "$secs" "$@"
+  ' "$lock" "$QWEN_BUSY" "$QWEN_SKIP" "$secs" "$@"
 }

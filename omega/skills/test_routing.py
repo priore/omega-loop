@@ -2,7 +2,8 @@
 """Self-check for the Qwen context budget: python3 omega/skills/test_routing.py"""
 import os
 import json, re, shutil, subprocess, tempfile, time
-from fallback_manager import codex_budget, delegate, disabled, ergo_config, lmstudio_pick, max_prompt_bytes, ollama_pick
+import fallback_manager
+from fallback_manager import codex_budget, delegate, disabled, ergo_config, lmstudio_pick, magnitude_pick, max_prompt_bytes, ollama_pick, qwen_local
 
 os.environ.pop("OMEGA_QWEN_MAX_BYTES", None)
 assert max_prompt_bytes(78336) == 91392
@@ -22,6 +23,24 @@ assert delegate("opus", q, q["max_prompt_bytes"]) == "qwen"
 assert delegate("opus", q, q["max_prompt_bytes"] + 1) == "sonnet"
 assert delegate("claude-sonnet", q, 10**6) == "haiku"
 assert delegate("opus", {**q, "max_prompt_bytes": 0}, 0) == "sonnet"  # unknown context
+mlist = {"data": [{"id": "local:qwen4-35b-a3b-q3_k_m:abc", "context_length": 262144}, {"id": "llama"}]}
+mq = magnitude_pick(mlist)  # Magnitude: first Qwen model, its context and its Anthropic endpoint
+assert mq["kind"] == "magnitude" and mq["model"] == "local:qwen4-35b-a3b-q3_k_m:abc" and mq["context"] == 262144
+assert mq["url"] == "http://localhost:10100/inference/anthropic"
+assert magnitude_pick({"data": [{"id": "llama", "context_length": 8000}]}) is None and magnitude_pick(None) is None
+real_get, asked = fallback_manager.get_json, []
+def fake_get(answers):  # URL -> answer (None = no response); records every URL asked
+    def g(url):
+        asked.append(url)
+        return answers.get(url)
+    return g
+try:
+    fallback_manager.get_json = fake_get({fallback_manager.LMSTUDIO + "/api/v0/models": {"data": [{"id": "llama"}]}})
+    assert qwen_local() is None and not [u for u in asked if ":10100" in u]  # LM Studio answers without Qwen: no Magnitude
+    fallback_manager.get_json = fake_get({fallback_manager.MAGNITUDE + "/inference/v1/models": mlist})
+    assert qwen_local()["kind"] == "magnitude" and fallback_manager.MAGNITUDE + "/inference/v1/models" in asked  # LM Studio silent
+finally:
+    fallback_manager.get_json = real_get
 import contextlib, io
 with tempfile.TemporaryDirectory() as d:  # Codex budget: live windows only, newest file with data wins
     def rl(p, s_=None):
@@ -76,7 +95,7 @@ for f in glob.glob(root + "/omega/*.sh") + glob.glob(root + "/omega/skills/*.sh"
         assert not _re.search(r"python3 +(-c|-\s)", l), "%s:%d runs python3 without -I" % (f, n)
 # audit.sh / subagent.sh guards: stub detector and fake `claude`, so no model is ever called
 omega = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = {k: v for k, v in os.environ.items() if not k.startswith(("OMEGA_", "CLAUDE_CODE_SESSION"))}
+BASE = {k: v for k, v in os.environ.items() if not k.startswith(("OMEGA_", "CLAUDE_CODE_SESSION")) and k != "ANTHROPIC_BASE_URL"}  # a Magnitude URL of the user's session must not decide the tests
 with tempfile.TemporaryDirectory() as t:
     shutil.copytree(omega, t + "/o")
     def stub(budget, context=8000, ergo=None):
@@ -87,7 +106,7 @@ with tempfile.TemporaryDirectory() as t:
             "if not os.environ.get('OMEGA_NOWRITE'): open('.omega/PROVIDER_STATE.json','w').write(s)\nprint(s)\n" % (q, ergo))
     os.makedirs(t + "/bin"); os.makedirs(t + "/.omega/drafts"); os.makedirs(t + "/.omega/ledger")
     # fake claude: the local call (--bare) obeys FAKE_QWEN, the remote one always answers
-    open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) echo remote-answer;; esac\n')
+    open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) [ -n \"$FAKE_REMOTE_ARGS\" ] && echo \"$*\" > \"$FAKE_REMOTE_ARGS\"; echo remote-answer;; esac\n')
     open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n')
     open(t + "/bin/pgrep", "w").write('#!/bin/sh\n[ -n "$FAKE_DT" ] && echo 4242\n')  # the real Draw Things must not decide the tests
     os.chmod(t + "/bin/pgrep", 0o755)
@@ -466,12 +485,18 @@ with tempfile.TemporaryDirectory() as t:
     open(t + "/bin/claude", "w").write(fake)
 
     sub = lambda **env: run([t + "/o/subagent.sh", "task"], **env)
+    r = sub(FAKE_QWEN='echo "$*"')  # the local call carries --settings with the Qwen URL
+    assert '--settings' in r.stdout and '"ANTHROPIC_BASE_URL": "http://127.0.0.1:1"' in r.stdout, r
     assert sub(FAKE_QWEN="echo local", OMEGA_DISABLED="qwen").stdout.strip() == "remote-answer"
     r = sub(FAKE_QWEN="echo local:$CLAUDE_CODE_MAX_CONTEXT_TOKENS:$CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS")
     assert r.stdout.strip() == "local:8000:1000", r
     r = sub(FAKE_QWEN="exit 1")
     assert r.stdout.strip() == "remote-answer" and os.path.exists(marker), r
     assert sub(FAKE_QWEN="echo local").stdout.strip() == "remote-answer"
+    os.remove(marker)
+    remote_args = t + "/remote_args"
+    r = sub(FAKE_QWEN="exit 1", FAKE_REMOTE_ARGS=remote_args)  # the remote call does not
+    assert r.stdout.strip() == "remote-answer" and "--settings" not in open(remote_args).read(), r
     os.remove(marker)
 
     # lock: while one job runs, a second one is refused and Qwen is not blocked
@@ -500,6 +525,23 @@ with tempfile.TemporaryDirectory() as t:
     r = run(ollama, ANTHROPIC_BASE_URL="http://localhost:1234", FAKE_LSOF="123", FAKE_DT="1")  # client connected to Draw Things
     assert r.returncode == 75 and "Draw Things" in r.stdout, r
     assert run(ollama, ANTHROPIC_BASE_URL="http://localhost:1234", FAKE_LSOF="123", FAKE_DT="").returncode == 0  # not running: not busy
+
+    # Magnitude (10100) runs beside Draw Things and a held qwen.lock, but keeps its own lock
+    MAG = "http://localhost:10100/inference/anthropic"
+    assert run(ollama, ANTHROPIC_BASE_URL=MAG, FAKE_LSOF="123", FAKE_DT="1").returncode == 0
+    assert run(ollama, ANTHROPIC_BASE_URL="http://localhost:11434", FAKE_LSOF="123", FAKE_DT="1").returncode == 75  # other url: busy as before
+    holder = subprocess.Popen(lib('qwen_run 30 sh -c "touch $1; sleep 30"', t + "/mag_started"), env=env0, start_new_session=True)
+    for _ in range(100):
+        if os.path.exists(t + "/mag_started"): break
+        time.sleep(0.1)
+    assert run(ollama, ANTHROPIC_BASE_URL=MAG, FAKE_LSOF="123", FAKE_DT="1").returncode == 0  # qwen.lock held: still runs
+    magholder = subprocess.Popen(lib('qwen_run 30 sh -c "touch $1; sleep 30"', t + "/mag_held"), env={**env0, "ANTHROPIC_BASE_URL": MAG}, start_new_session=True)
+    for _ in range(100):
+        if os.path.exists(t + "/mag_held"): break
+        time.sleep(0.1)
+    assert run(ollama, ANTHROPIC_BASE_URL=MAG).returncode == 75  # one Magnitude job at a time
+    os.killpg(magholder.pid, 15); magholder.wait(timeout=10)
+    os.killpg(holder.pid, 15); holder.wait(timeout=10)
 
     for bad in ("abc", "0", "", "9" * 30):  # invalid timeout falls back to the default instead of expiring at once
         assert run(lib('qwen_run "$1" sleep 1', bad)).returncode == 0

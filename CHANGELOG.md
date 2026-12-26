@@ -4,6 +4,24 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-26
+
+### Added
+
+- **Magnitude as a fallback local Qwen server.** `fallback_manager.py` asks Magnitude (`localhost:10100`) for its Qwen models only when LM Studio on port 1234 does not answer at all.
+  - Its model list is `/inference/v1/models`; the entry uses Magnitude's `/inference/anthropic` endpoint.
+  - LM Studio answering without a Qwen model does not query Magnitude.
+  - The Magnitude entry takes LM Studio's place in the list, so Ollama still comes first when both answer.
+- **Qwen beside heavy jobs through Magnitude.** When `ANTHROPIC_BASE_URL` points to port 10100, `qwen_run` skips the memory and Draw Things checks and takes its own lock, `qwen.magnitude.lock`.
+  - Godot, Draw Things and `heavy.sh` jobs can run at the same time, because Magnitude manages memory itself.
+  - Still one Magnitude Qwen job at a time. `heavy.sh` and the LM Studio and Ollama paths are unchanged.
+
+### Fixed
+
+- **Local Qwen calls ignored their environment.** The `env` block of `~/.claude/settings.json` overrides the process environment of `claude`, so the `ANTHROPIC_BASE_URL` set by the scripts was not used.
+  - `qwen_settings` in `lib.sh` builds a `claude --settings` JSON with the local URL, token and context limits.
+  - `audit.sh` and `subagent.sh` pass it on their local Qwen call only; the remote calls are unchanged.
+
 ## [1.12.0] - 2026-12-21
 
 ### Added
@@ -271,7 +289,9 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
-[Unreleased]: https://github.com/priore/omega-loop/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/priore/omega-loop/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/priore/omega-loop/compare/v1.12.0...v1.13.0
+[1.12.0]: https://github.com/priore/omega-loop/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/priore/omega-loop/compare/v1.9.0...v1.11.0
 [1.10.0]: https://github.com/priore/omega-loop/compare/v1.9.0...v1.11.0
 [1.9.0]: https://github.com/priore/omega-loop/compare/v1.8.0...v1.9.0

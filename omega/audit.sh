@@ -110,7 +110,7 @@ run_qwen() {
   model=$(printf '%s' "$q" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["qwen"]["model"])')
   echo " model=$model ctx=$ctx" > "$RUN/qwen.ctx"
   echo "[audit] qwen live context=$ctx budget=$max bytes, prompt=$bytes bytes" >&2
-  ANTHROPIC_BASE_URL=$url ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$ctx qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude -p "$P" --bare --model "$model" --no-session-persistence --tools "" </dev/null
+  ANTHROPIC_BASE_URL=$url ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_API_KEY= CLAUDE_CODE_MAX_CONTEXT_TOKENS=$ctx qwen_run "${OMEGA_QWEN_TIMEOUT:-900}" claude --settings "$(qwen_settings "$url" "$ctx")" -p "$P" --bare --model "$model" --no-session-persistence --tools "" </dev/null
 }
 
 # Ergo: one Chat Completions call to Bedrock's OpenAI-compatible endpoint, text only (no tools), capped, so a

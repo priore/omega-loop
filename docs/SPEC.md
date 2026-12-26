@@ -28,7 +28,7 @@ Notes on what is real:
 ### Model routing (runtime)
 
 * Orchestrator = the model selected in the session (Sonnet, Opus, Fable).
-* Delegated work (`omega/subagent.sh`) uses local Qwen (Ollama `:11434` / LM Studio `:1234`, Anthropic-compatible endpoint) when detected by `fallback_manager.py` and the prompt fits its context budget.
+* Delegated work (`omega/subagent.sh`) uses local Qwen (Ollama `:11434` / LM Studio `:1234`, Anthropic-compatible endpoint; Magnitude `:10100` only when `:1234` does not answer) when detected by `fallback_manager.py` and the prompt fits its context budget.
 * The auditor is chosen per chunk by the orchestrator following `omega/audit-routing.md` (`OMEGA_AUDIT_ORDER`, `OMEGA_AUDIT_MODEL`, `OMEGA_AUDIT_RISK`, `OMEGA_QWEN_TIMEOUT`).
 * Qwen audits only chunks whose effective risk is `low`. Effective risk: `.omega/RISK` (`low|normal|high`, set by `/omega-risk`) if valid, else `OMEGA_AUDIT_RISK` raised to `high` by `omega/skills/risk_classify.py` (heuristics on changed paths and added lines; it never returns low). Logged per audit as `risk=<effective> source=<file|env|auto>`.
 * One Qwen job at a time per machine (kernel flock in `~/.claude/omega/state/`); a failure or timeout blocks Qwen for the session (`CLAUDE_CODE_SESSION_ID`, otherwise 4 hours; `OMEGA_QWEN_RETRY=1` lifts it). A timeout kills the whole process group.

@@ -87,7 +87,8 @@ def codex_ok():
     return True, "ok"
 
 # Both servers expose an Anthropic-compatible /v1/messages.
-OLLAMA, LMSTUDIO = "http://localhost:11434", "http://localhost:1234"
+# Magnitude (github magnitudedev/magnitude) serves Anthropic at /inference/anthropic; its /v1/models is HTML, so the list is /inference/v1/models.
+OLLAMA, LMSTUDIO, MAGNITUDE = "http://localhost:11434", "http://localhost:1234", "http://localhost:10100"
 
 def get_json(url):
     try:
@@ -131,11 +132,22 @@ def ollama_pick(tags, ps):
             return qwen_entry("ollama", OLLAMA, m["name"], None)
     return None
 
+def magnitude_pick(listing):
+    """listing = Magnitude's /inference/v1/models. First Qwen model, with its context when reported."""
+    for m in (listing or {}).get("data", []):
+        if is_qwen(m["id"]):
+            return qwen_entry("magnitude", MAGNITUDE + "/inference/anthropic", m["id"], m.get("context_length"))
+    return None
+
 def qwen_local():
-    """Local Qwen served by Ollama or LM Studio (one with a known loaded context first), or None."""
+    """Local Qwen served by Ollama or LM Studio (one with a known loaded context first), or None.
+    Magnitude (port 10100) is asked only when LM Studio does not answer at all, and takes its place in the list."""
     ollama = ollama_pick(get_json(OLLAMA + "/api/tags"), get_json(OLLAMA + "/api/ps"))
     native = get_json(LMSTUDIO + "/api/v0/models")
-    lms = lmstudio_pick(native, None if native is not None else get_json(LMSTUDIO + "/v1/models"))
+    compat = None if native is not None else get_json(LMSTUDIO + "/v1/models")
+    lms = lmstudio_pick(native, compat)
+    if native is None and compat is None:
+        lms = magnitude_pick(get_json(MAGNITUDE + "/inference/v1/models"))
     found = [q for q in (ollama, lms) if q]
     return next((q for q in found if q["context"]), found[0] if found else None)
 
