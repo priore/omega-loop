@@ -118,8 +118,14 @@ lms_free_ram() {
     waitpid($kid, 0); exit($? == 0 ? 0 : 1)' "$STATE_DIR/qwen.lock" >/dev/null
 }
 
+# magnitude_active: true when Magnitude is the active local server: LM Studio on 1234 does not answer and Magnitude on 10100 does.
+magnitude_active() {
+  ! curl -sf -m 2 -o /dev/null http://localhost:1234/v1/models && curl -sf -m 2 -o /dev/null http://localhost:10100/inference/v1/models
+}
+
 # qwen_run <seconds> <command...>: one heavy local job (Qwen, or anything run through heavy.sh) at a time on this
-# machine, with a hard wall-clock cap. Short of memory counts as busy: nothing is started.
+# machine, with a hard wall-clock cap. Short of memory counts as busy: nothing is started, except under Magnitude
+# (heavy.sh too: magnitude_active), which manages memory itself.
 # Lock: kernel flock, inherited by the child, so it lasts exactly as long as the job and can never go stale.
 # Cap: SIGKILL to the whole process group (the child may trap SIGALRM or spawn processes).
 # Exit: the command's status, 124 on timeout, 130 if interrupted, QWEN_BUSY if another job holds the lock
@@ -136,7 +142,7 @@ qwen_run() {
   mkdir -p "$STATE_DIR" || return $QWEN_SKIP
   local magnitude=0 lock="$STATE_DIR/qwen.lock"
   if [ "$QWEN_PROBES" != 0 ] && [[ "${ANTHROPIC_BASE_URL:-}" == *:10100* ]]; then magnitude=1; lock="$STATE_DIR/qwen.magnitude.lock"; fi
-  if [ "$magnitude" = 0 ] && ram_short; then
+  if ram_short && [ "$magnitude" = 0 ] && ! { [ "$QWEN_PROBES" = 0 ] && magnitude_active; }; then
     { [ "$QWEN_PROBES" = 0 ] && lms_free_ram && sleep 2 && ! ram_short; } ||
       { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
   fi

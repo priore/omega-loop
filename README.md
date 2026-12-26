@@ -199,14 +199,14 @@ Sessions of different projects share one lock for heavy local work, so they do n
     ~/.claude/omega/heavy.sh <timeout-seconds> <command...>
 
 * Local Qwen (not through Magnitude) and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
-* Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off).
+* Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off). The exception: when Magnitude is the active local server (port 1234 does not answer and port 10100 does), `heavy.sh` does not check memory.
 * Every new session is told to use it for image generation, TTS, VM boot, big builds and local model batches. Chats already open before the install are not told: tell them, or open new ones.
 * It takes turns between jobs and does not close apps: an app left open still uses RAM, so quit what you are not using. The one exception: when memory is short and LM Studio keeps idle models loaded, `heavy.sh` unloads them (`lms unload --all`), only if no job holds the lock and nothing is generating.
 * Draw Things and local Qwen never run together, except with Magnitude. Qwen is not started while Draw Things has a client connected on port 7860 or uses more than 5% CPU (exit 75). `heavy.sh` jobs do not run the Qwen probes (a session running on a local model would count itself as busy). Draw Things does not keep its API server setting across restarts: switch it on again after each launch (Settings, filter All, API Server, HTTP, port 7860).
 * **Qwen through Magnitude** (port 10100) runs at the same time as Godot, Draw Things and `heavy.sh` jobs:
   * omega does not check memory or Draw Things for it: Magnitude rechecks available memory before each load and shuts a model down when free memory gets dangerously low ([Magnitude](https://github.com/magnitudedev/magnitude), [inference docs](https://docs.magnitude.dev/inference)).
   * Still one Qwen job at a time: Magnitude jobs use their own lock, separate from the one `heavy.sh` uses.
-  * Limit: `heavy.sh` jobs still wait while macOS memory is short, including the memory used by a loaded Magnitude model.
+  * Limit: `heavy.sh` jobs skip the memory check only while Magnitude is the active local server. If LM Studio answers on port 1234, or no server answers, they wait while macOS memory is short, as before.
 * Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; a command's own exit code 124 or 130 looks like a timeout or an interruption, and its own 75 or 90 is reported as 1.
 
 ### Side tasks: a simple rule

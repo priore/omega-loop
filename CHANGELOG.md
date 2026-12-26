@@ -14,7 +14,13 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
   - The Magnitude entry takes LM Studio's place in the list, so Ollama still comes first when both answer.
 - **Qwen beside heavy jobs through Magnitude.** When `ANTHROPIC_BASE_URL` points to port 10100, `qwen_run` skips the memory and Draw Things checks and takes its own lock, `qwen.magnitude.lock`.
   - Godot, Draw Things and `heavy.sh` jobs can run at the same time, because Magnitude manages memory itself.
-  - Still one Magnitude Qwen job at a time. `heavy.sh` and the LM Studio and Ollama paths are unchanged.
+  - Still one Magnitude Qwen job at a time. The LM Studio and Ollama paths are unchanged; `heavy.sh` changes only under Magnitude (see Changed).
+
+### Changed
+
+- **heavy.sh under Magnitude skips the memory check.** When LM Studio on port 1234 does not answer and Magnitude on port 10100 does, `heavy.sh` jobs start even if memory is short, and no `lms unload` runs.
+  - `magnitude_active()` in `lib.sh` decides this with two quick probes; with LM Studio answering, or no server, the wait on short memory is unchanged.
+  - The probes run only when memory is short, so a normal start does no extra probe.
 
 ### Fixed
 

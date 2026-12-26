@@ -108,6 +108,9 @@ with tempfile.TemporaryDirectory() as t:
     # fake claude: the local call (--bare) obeys FAKE_QWEN, the remote one always answers
     open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) [ -n \"$FAKE_REMOTE_ARGS\" ] && echo \"$*\" > \"$FAKE_REMOTE_ARGS\"; echo remote-answer;; esac\n')
     open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n')
+    # fake curl: LM Studio (1234) answers unless FAKE_LMS_UP=0; Magnitude (10100) answers only if FAKE_MAG_UP=1
+    open(t + "/bin/curl", "w").write('#!/bin/sh\ncase "$*" in *1234*) [ "${FAKE_LMS_UP:-1}" = 1 ];; *10100*) [ "${FAKE_MAG_UP:-0}" = 1 ];; *) exit 7;; esac\n')
+    os.chmod(t + "/bin/curl", 0o755)
     open(t + "/bin/pgrep", "w").write('#!/bin/sh\n[ -n "$FAKE_DT" ] && echo 4242\n')  # the real Draw Things must not decide the tests
     os.chmod(t + "/bin/pgrep", 0o755)
     os.chmod(t + "/bin/claude", 0o755); os.chmod(t + "/bin/lms", 0o755)
@@ -627,6 +630,11 @@ with tempfile.TemporaryDirectory() as t:
     if not os.path.exists("/proc/meminfo"): assert gate("", "") == 0  # unreadable probes do not block
     rejected(audit(FAKE_QWEN=ok, FAKE_PRESSURE="4", FAKE_FREE="60", OMEGA_MIN_FREE_PCT="10"))
     assert "short of memory" in ledger() and not os.path.exists(marker)
+    # heavy.sh with memory short: under Magnitude it runs; with LM Studio answering or no server it waits and gives up (75)
+    short = dict(FAKE_PRESSURE="4", FAKE_FREE="5", OMEGA_MIN_FREE_PCT="10", OMEGA_HEAVY_WAIT="1")
+    assert run([t + "/o/heavy.sh", "5", "true"], FAKE_LMS_UP="0", FAKE_MAG_UP="1", **short).returncode == 0
+    assert run([t + "/o/heavy.sh", "5", "true"], FAKE_LMS_UP="1", FAKE_MAG_UP="1", **short).returncode == 75
+    assert run([t + "/o/heavy.sh", "5", "true"], FAKE_LMS_UP="0", FAKE_MAG_UP="0", **short).returncode == 75
     os.remove(t + "/bin/sysctl")
 
     # heavy.sh: same lock as Qwen, waits for its turn, clean stdout
