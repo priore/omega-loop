@@ -4,6 +4,13 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Fixed
+
+- **Child `claude -p` runs got the SessionStart role tree.** Every child the scripts started re-detected providers and injected the full role tree, changing its behaviour and spending tokens on it.
+  - `session_start.sh` exits silently, before reading stdin, when `OMEGA_CHILD=1`.
+  - `subagent.sh` (remote delegate) and `audit.sh` (`run_claude` and the panel summary) pass `OMEGA_CHILD=1` as a per-command prefix; it is never exported.
+  - `subagent.sh` still does not set `OMEGA_CALL`, which would disable the user's prompt-secrets hook.
+
 ## [1.13.0] - 2026-12-26
 
 ### Added

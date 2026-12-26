@@ -63,4 +63,4 @@ if [ "$D" = qwen ]; then
   fi
   remote
 fi
-exec claude -p "$1" --model "$D" --no-session-persistence --tools "$TOOLS" ${PERM[@]+"${PERM[@]}"} --disallowedTools "Read(**/[Ww]eb.config)" "Read(**/[Aa]pp.config)" "Read(**/appsettings*.json)" "Read(**/.env*)" "Read(**/*.p8)" "Read(**/*.p12)" "Read(**/*.pfx)" "Read(**/*.pem)" "Read(**/*.key)" "Read(**/id_rsa*)" "Read(**/id_ed25519*)" "Read(**/.netrc)" "Read(**/.pgpass)" "Read(**/credentials*)" "Read(**/secrets.*)" "Grep(**/[Ww]eb.config)" "Grep(**/.env*)" </dev/null
+exec env OMEGA_CHILD=1 claude -p "$1" --model "$D" --no-session-persistence --tools "$TOOLS" ${PERM[@]+"${PERM[@]}"} --disallowedTools "Read(**/[Ww]eb.config)" "Read(**/[Aa]pp.config)" "Read(**/appsettings*.json)" "Read(**/.env*)" "Read(**/*.p8)" "Read(**/*.p12)" "Read(**/*.pfx)" "Read(**/*.pem)" "Read(**/*.key)" "Read(**/id_rsa*)" "Read(**/id_ed25519*)" "Read(**/.netrc)" "Read(**/.pgpass)" "Read(**/credentials*)" "Read(**/secrets.*)" "Grep(**/[Ww]eb.config)" "Grep(**/.env*)" </dev/null

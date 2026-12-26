@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as t:
             "if not os.environ.get('OMEGA_NOWRITE'): open('.omega/PROVIDER_STATE.json','w').write(s)\nprint(s)\n" % (q, ergo))
     os.makedirs(t + "/bin"); os.makedirs(t + "/.omega/drafts"); os.makedirs(t + "/.omega/ledger")
     # fake claude: the local call (--bare) obeys FAKE_QWEN, the remote one always answers
-    open(t + "/bin/claude", "w").write('#!/bin/sh\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) [ -n \"$FAKE_REMOTE_ARGS\" ] && echo \"$*\" > \"$FAKE_REMOTE_ARGS\"; echo remote-answer;; esac\n')
+    open(t + "/bin/claude", "w").write('#!/bin/sh\n[ -n \"$FAKE_CHILD\" ] && echo \"${OMEGA_CHILD:-unset}/${OMEGA_CALL:-unset}\" > \"$FAKE_CHILD\"\ncase "$*" in *--bare*) eval "$FAKE_QWEN";; *) [ -n \"$FAKE_REMOTE_ARGS\" ] && echo \"$*\" > \"$FAKE_REMOTE_ARGS\"; echo remote-answer;; esac\n')
     open(t + "/bin/lms", "w").write('#!/bin/sh\necho "$FAKE_LMS"\n')
     # fake curl: LM Studio (1234) answers unless FAKE_LMS_UP=0; Magnitude (10100) answers only if FAKE_MAG_UP=1
     open(t + "/bin/curl", "w").write('#!/bin/sh\ncase "$*" in *1234*) [ "${FAKE_LMS_UP:-1}" = 1 ];; *10100*) [ "${FAKE_MAG_UP:-0}" = 1 ];; *) exit 7;; esac\n')
@@ -501,6 +501,11 @@ with tempfile.TemporaryDirectory() as t:
     r = sub(FAKE_QWEN="exit 1", FAKE_REMOTE_ARGS=remote_args)  # the remote call does not
     assert r.stdout.strip() == "remote-answer" and "--settings" not in open(remote_args).read(), r
     os.remove(marker)
+    # the remote claude is a child, not a session: no role tree, and the prompt-secrets hook still runs
+    child_env = t + "/child_env"
+    r = sub(FAKE_QWEN="exit 1", FAKE_CHILD=child_env)
+    assert r.stdout.strip() == "remote-answer" and open(child_env).read().strip() == "1/unset", r
+    os.remove(child_env); os.path.exists(marker) and os.remove(marker)  # the failed Qwen run blocks again
 
     # lock: while one job runs, a second one is refused and Qwen is not blocked
     lib = lambda script, *a: ["bash", "-c", '. "$0/lib.sh"; ' + script, omega, *a]
@@ -746,20 +751,30 @@ with tempfile.TemporaryDirectory() as _h:
     _e["OMEGA_RULES_MAX"] = "10"
     assert "[rules truncated]" in _rules("y.cs", "z.swift")
 
+# SessionStart hook: silent for the child claude -p the scripts start, no role tree and no detection
+with tempfile.TemporaryDirectory() as _t:
+    _hook = lambda **env: subprocess.run(["bash", omega + "/session_start.sh"], cwd=_t, env={**BASE, "HOME": _t, **env},
+                                         input="{}", capture_output=True, text=True, timeout=60)
+    r = _hook(OMEGA_CHILD="1")
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
+    r = _hook()
+    assert r.returncode == 0 and '"hookEventName"' in r.stdout, r  # a real session still gets the role tree
+
 # audit.sh wiring: a fake claude provider must receive the advisory sections
 with tempfile.TemporaryDirectory() as _t:
     os.makedirs(_t + "/bin"); os.makedirs(_t + "/r/.omega/drafts"); os.makedirs(_t + "/h")
-    open(_t + "/bin/claude", "w").write('#!/bin/bash\nprintf "%s" "$2" > "$FAKE_OUT"\necho "$FAKE_VERDICT"\n')
+    open(_t + "/bin/claude", "w").write('#!/bin/bash\nprintf "%s" "$2" > "$FAKE_OUT"\nprintf "%s/%s" "${OMEGA_CHILD:-unset}" "${OMEGA_CALL:-unset}" > "$FAKE_ENV"\necho "$FAKE_VERDICT"\n')
     os.chmod(_t + "/bin/claude", 0o755)
     subprocess.run(["git", "init", "-q"], cwd=_t + "/r", check=True)
     open(_t + "/r/.omega/PLAN.md", "w").write("plan")
     def _audit(diff, v='{"verdict":"APPROVED"}', want="APPROVED"):
         open(_t + "/r/.omega/drafts/latest.diff", "w").write(diff)
-        e = {**BASE, "HOME": _t + "/h", "PATH": _t + "/bin:" + BASE["PATH"], "FAKE_OUT": _t + "/prompt", "OMEGA_AUDIT_ORDER": "claude", "FAKE_VERDICT": v}
+        e = {**BASE, "HOME": _t + "/h", "PATH": _t + "/bin:" + BASE["PATH"], "FAKE_OUT": _t + "/prompt", "FAKE_ENV": _t + "/claude_env", "OMEGA_AUDIT_ORDER": "claude", "FAKE_VERDICT": v}
         r = subprocess.run([omega + "/audit.sh", "1"], cwd=_t + "/r", env=e, capture_output=True, text=True, timeout=120)
         assert '"%s"' % want in r.stdout, r
         return open(_t + "/prompt").read(), r.stdout
     _p = _audit("diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n@@ -1 +1,2 @@\n x\n+try{}catch{}\n")[0]
+    assert open(_t + "/claude_env").read() == "1/1"  # child claude: no role tree, the secrets hook still skipped
     assert "## LANGUAGE RULES (advisory)" in _p and "## LINT WARNINGS (advisory)" in _p and "a.cs:2: empty catch block" in _p
     assert '"out_of_scope_findings"' in _audit("diff --git a/r.md b/r.md\n--- a/r.md\n+++ b/r.md\n@@ -1 +1,2 @@\n x\n+text\n", '{"verdict":"APPROVED","out_of_scope_findings":["x"]}')[1]  # extra field survives extract()
     assert '"out_of_scope_findings"' in _audit("diff --git a/r.md b/r.md\n--- a/r.md\n+++ b/r.md\n@@ -1 +1,2 @@\n x\n+text\n", '{"verdict":"REJECTED","critical_flaws":["f"],"out_of_scope_findings":["x"]}', "REJECTED")[1]  # and the verdict stays REJECTED

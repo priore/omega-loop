@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SessionStart hook: detects providers (without writing files) and injects the OMEGA context into the new chat.
 # hook stdin may carry the session model; it feeds main-model detection
+# a child claude -p started by the scripts is not a session: no role tree, no detection
+[ "${OMEGA_CHILD:-}" = 1 ] && exit 0
 HM=$(python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("model") or "")' 2>/dev/null)
 S=$(OMEGA_MAIN_MODEL="${OMEGA_MAIN_MODEL:-$HM}" OMEGA_NOWRITE=1 python3 "$HOME/.claude/omega/skills/fallback_manager.py" 2>/dev/null)
 MODE=$(printf '%s' "$S" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["mode"])' 2>/dev/null || echo UNKNOWN)
