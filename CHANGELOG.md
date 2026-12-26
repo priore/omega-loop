@@ -8,7 +8,7 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ### Added
 
-- **Magnitude as a fallback local Qwen server.** `fallback_manager.py` asks Magnitude (`localhost:10100`) for its Qwen models only when LM Studio on port 1234 does not answer at all.
+- **Magnitude as a fallback local Qwen server.** `fallback_manager.py` asks [Magnitude](https://github.com/magnitudedev/magnitude) (`localhost:10100`) for its Qwen models only when LM Studio on port 1234 does not answer at all.
   - Its model list is `/inference/v1/models`; the entry uses Magnitude's `/inference/anthropic` endpoint.
   - LM Studio answering without a Qwen model does not query Magnitude.
   - The Magnitude entry takes LM Studio's place in the list, so Ollama still comes first when both answer.

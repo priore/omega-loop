@@ -45,7 +45,7 @@ In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the cha
 | **Weakened tests are caught** | The lint flags removed tests, deleted test files and fewer asserts, and the reviewer asks for a justification. |
 | **Reviews stay on scope** | Real findings outside the plan are logged, not looped on. Correctness and security defects always count. |
 | **Split by risk, pay by risk** | A mixed change can be divided, so only the dangerous part goes to an expensive model. |
-| **Your local model earns its keep** | Qwen in LM Studio, Ollama or Magnitude takes low-risk reviews and read-only side tasks without using API tokens, within limits read live from the server. |
+| **Your local model earns its keep** | Qwen in LM Studio, Ollama or [Magnitude](https://github.com/magnitudedev/magnitude) takes low-risk reviews and read-only side tasks without using API tokens, within limits read live from the server. |
 | **A failed reviewer does not stop the review** | Out of tokens, error or unusable answer: the next provider in the order takes over. If nobody gives a valid verdict, the result is **rejected**, never approved by mistake. |
 | **Approval is tied to the exact change** | The log records the hash of the reviewed diff. Any later edit voids the approval. |
 | **Work survives interruptions** | State, plan and decisions stay in `.omega/`, so the work can resume, even with Codex in place of Claude. |
@@ -92,7 +92,7 @@ It is safe to re-run to update. Before changing Claude Code's settings it saves 
 
 The coordinator normally writes the code too. Every review starts in a fresh session with no memory of the build.
 
-Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234), Ollama (port 11434) or Magnitude (port 10100, used only when port 1234 does not answer), Amazon Ergo directly on Bedrock, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
+Supported today: Claude models, Codex through its CLI, local models whose name contains "qwen" in LM Studio (port 1234), Ollama (port 11434) or [Magnitude](https://github.com/magnitudedev/magnitude) (port 10100, used only when port 1234 does not answer), Amazon Ergo directly on Bedrock, and Gemini models through the Antigravity CLI (`agy`). Other providers are not integrated.
 
 ### Keys and sign-in for each model
 
@@ -107,7 +107,7 @@ Only Claude is required. Set up the others when you want them; each is picked up
 1. Install [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.com).
 2. Download a model whose name contains "qwen" (in LM Studio from the search tab; in Ollama with `ollama pull <qwen model>`).
 3. Start the server: in LM Studio, *Developer* → *Start Server* (port 1234); Ollama serves on port 11434 by itself.
-4. Optional, [Magnitude](https://magnitude.dev/download): install it and let it serve on port 10100. OMEGA-LOOP uses it only when port 1234 does not answer.
+4. Optional, [Magnitude](https://github.com/magnitudedev/magnitude) (download: [magnitude.dev](https://magnitude.dev/download)): install it and let it serve on port 10100. OMEGA-LOOP uses it only when port 1234 does not answer.
 
 **Codex (OpenAI).**
 1. Install the [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`).
