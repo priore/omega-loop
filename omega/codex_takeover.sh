@@ -6,7 +6,7 @@ set -eu
 export OMEGA_AUDIT_ORDER="claude ergo antigravity qwen"
 "$(dirname "$0")/snapshot.sh" >/dev/null 2>&1 || true  # keep what Claude left in the tree, even uncommitted
 [ -f .omega/PLAN.md ] || { echo "No .omega/PLAN.md: nothing to resume" >&2; exit 1; }
-codex exec --full-auto --skip-git-repo-check "Resume the OMEGA-LOOP protocol in place of Claude (out of tokens).
+codex exec --ignore-user-config --full-auto --skip-git-repo-check "Resume the OMEGA-LOOP protocol in place of Claude (out of tokens).
 Read .omega/STATE.json, .omega/PLAN.md, .omega/ledger/DECISIONS.log and the repo rules (CLAUDE.md).
 Continue from the phase indicated in STATE.json: minimal atomic edits, then 'git diff > .omega/drafts/latest.diff'.
 For the audit run OMEGA_AUDIT_ORDER=\"claude ergo antigravity qwen\" ~/.claude/omega/audit.sh <iteration>. Never put codex in the order: you wrote the diff.

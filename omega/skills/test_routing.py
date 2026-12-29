@@ -124,7 +124,9 @@ with tempfile.TemporaryDirectory() as t:
     def run(args, **env):
         return subprocess.run(args, cwd=t, capture_output=True, text=True, timeout=60, env={**env0, **env})
     def audit(**env):
-        return run([t + "/o/audit.sh", "1"], **{"OMEGA_AUDIT_ORDER": "qwen", "OMEGA_AUDIT_RISK": "low", **env})
+        # claude off by default: it is appended to every order as last resort, and these cases look at one provider
+        off = {} if "claude" in env.get("OMEGA_AUDIT_ORDER", "qwen") else {"OMEGA_DISABLED": "claude"}
+        return run([t + "/o/audit.sh", "1"], **{"OMEGA_AUDIT_ORDER": "qwen", "OMEGA_AUDIT_RISK": "low", **off, **env})
     def rejected(r):
         assert r.returncode == 2 and '"REJECTED"' in r.stdout, r
         return r.stderr
@@ -192,8 +194,14 @@ with tempfile.TemporaryDirectory() as t:
         os.chmod(t + "/bin/codex", 0o755)
     codex_says("""echo '{"verdict":"APPROVED"}' > "$out" """)
     assert audit(OMEGA_AUDIT_ORDER="codex").returncode == 0
+    codex_says("sleep 30"); n = len(ledger())  # a hung codex is cut at the cap and the audit goes on
+    rejected(audit(OMEGA_AUDIT_ORDER="codex", OMEGA_CODEX_TIMEOUT="1")); assert "provider=codex FAILED: exit=124" in ledger()[n:]
+    for order in ("codex", "ergo", "codex\tantigravity"):  # no claude named: it is still the last resort
+        n = len(ledger()); audit(OMEGA_AUDIT_ORDER=order, OMEGA_CODEX_TIMEOUT="1", OMEGA_DISABLED="antigravity"); assert "provider=claude" in ledger()[n:], (order, ledger()[n:])
     codex_says("""echo '{"verdict":"APPROVED"}'; echo '{"verdict":"APPROVED"}' >&2; : > "$out" """)
     rejected(audit(OMEGA_AUDIT_ORDER="codex"))
+    codex_says("exit 0"); n = len(ledger())  # no answer file is a failure, not an empty success
+    audit(OMEGA_AUDIT_ORDER="codex"); assert "provider=codex FAILED: exit=1" in ledger()[n:], ledger()[n:]
     os.remove(t + "/bin/codex")
 
     # ergo: opt-in, low or normal risk only, one Chat Completions call (fake Bedrock on a local port)
@@ -760,6 +768,221 @@ with tempfile.TemporaryDirectory() as _t:
     r = _hook()
     assert r.returncode == 0 and '"hookEventName"' in r.stdout, r  # a real session still gets the role tree
 
+# remote.sh: probe/run against a fake ssh; the script is copied so its lock file stays out of the repo
+import signal
+with tempfile.TemporaryDirectory() as _t:
+    os.makedirs(_t + "/bin"); os.makedirs(_t + "/.claude/omega"); os.makedirs(_t + "/rhome"); os.makedirs(_t + "/rbin")
+    shutil.copy(omega + "/remote.sh", _t + "/remote.sh")
+    # fake ssh: runs the last argument with sh -c as a remote user (own HOME, fake pgrep first in PATH)
+    open(_t + "/bin/ssh", "w").write('#!/bin/sh\nif [ -n "$FAKE_SSH_DOWN" ]; then exit 255; fi\nfor a; do last=$a; done\nHOME="%s/rhome" PATH="%s/rbin:$PATH" exec sh -c "$last"\n' % (_t, _t))
+    open(_t + "/rbin/pgrep", "w").write('#!/bin/sh\nexit ${FAKE_PGREP:-1}\n')
+    os.chmod(_t + "/bin/ssh", 0o755); os.chmod(_t + "/rbin/pgrep", 0o755)
+    open(_t + "/conf", "w").write("-p 2222 user@127.0.0.1")  # no trailing newline
+    _env = lambda **e: {**BASE, "PATH": _t + "/bin:" + BASE["PATH"], "OMEGA_REMOTE_CONF": _t + "/conf", "OMEGA_REMOTE_TOOLS": _t + "/tools", **e}
+    def _rm(*a, inp="", cwd=None, tmo=30, **e): return subprocess.run(["bash", _t + "/remote.sh", *a], env=_env(**e), input=inp, capture_output=True, text=True, timeout=tmo, cwd=cwd or _t)
+    assert _rm("bogus").returncode == 2 and not os.path.exists(_t + "/state")  # bad usage writes nothing
+    r = _rm("probe", OMEGA_REMOTE_CONF=_t + "/none"); assert (r.returncode, r.stdout, r.stderr) == (0, "closed\n", ""), r
+    assert _rm("run", "true", OMEGA_REMOTE_CONF=_t + "/none").returncode == 69
+    assert _rm().returncode == 2 and _rm("run").returncode == 2 and _rm("bogus").returncode == 2 and "usage" in _rm("bogus").stderr
+    r = _rm("probe", FAKE_SSH_DOWN="1"); assert (r.returncode, r.stdout, r.stderr) == (0, "closed\n", ""), r
+    assert _rm("run", "true", FAKE_SSH_DOWN="1").returncode == 69
+    r = _rm("probe"); assert r.returncode == 0 and r.stdout.startswith("free load=") and r.stderr == "", r
+    assert _rm("run", "true").returncode == 0
+    r = _rm("probe", FAKE_PGREP="0"); assert r.returncode == 0 and r.stdout.startswith("busy load=") and r.stderr == "", r
+    r = _rm("run", "true", FAKE_PGREP="0"); assert r.returncode == 75 and "[remote]" in r.stderr, r
+    assert _rm("run", "exit 3").returncode == 3
+    assert _rm("run", "cat", inp="hello").stdout == "hello"  # stdin passes through
+    assert _rm("run", "exit 75").returncode == 1 and _rm("run", "exit 69").returncode == 1  # reserved codes
+    assert _rm("run", "exit 255").returncode == 69  # ssh's status: the connection was lost
+    assert _rm("run", 'test -n "$HOME" && test "${DOTNET_ROOT#$HOME}" != "$DOTNET_ROOT"').returncode == 0  # expands on the remote side
+    _p = subprocess.Popen(["bash", _t + "/remote.sh", "run", "touch " + _t + "/started; sleep 60"], env=_env(), start_new_session=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if os.path.exists(_t + "/started"): break
+            time.sleep(0.1)
+        assert os.path.exists(_t + "/started")
+        r = _rm("probe"); assert r.stdout.startswith("busy load="), r  # local lock held
+        r = _rm("run", "true"); assert r.returncode == 75 and "[remote]" in r.stderr, r
+    finally:
+        os.killpg(_p.pid, signal.SIGKILL); _p.wait()
+    # background jobs: start/status/result
+    def _wait(name):
+        for _ in range(100):
+            r = _rm("status", name)
+            if "exit=" in r.stdout: return r
+            time.sleep(0.1)
+        raise AssertionError(r)
+    r = _rm("start", "j1", "echo \"it's\"; exit 3"); assert r.returncode == 0 and r.stdout == "[remote] started j1\n", r
+    assert _wait("j1").stdout == "j1 exit=3\n"
+    r = _rm("result", "j1"); assert r.returncode == 3 and r.stdout.startswith("exit=3\n") and "it's" in r.stdout, r
+    assert "j1 exit=3" in _rm("status").stdout
+    r = _rm("status", "nope"); assert r.returncode == 1, r
+    r = _rm("result", "nope"); assert r.returncode == 1, r
+    assert _rm("result", "j1", FAKE_SSH_DOWN="1").returncode == 69 and _rm("status", FAKE_SSH_DOWN="1").returncode == 69
+    assert _rm("start", "j1", "true", FAKE_SSH_DOWN="1").returncode == 69
+    assert _rm("start", "bad name", "true").returncode == 2 and _rm("start").returncode == 2 and _rm("result").returncode == 2
+    _rel = _t + "/release"
+    try:
+        r = _rm("start", "hold", "while [ ! -e '%s' ]; do sleep 0.2; done" % _rel); assert r.returncode == 0, r
+        r = _rm("status", "hold"); assert r.stdout == "hold running\n", r
+        r = _rm("probe"); assert r.stdout.startswith("busy load="), r  # a running job keeps the remote busy
+        r = _rm("run", "true"); assert r.returncode == 75, r
+        assert _rm("start", "j2", "true").returncode == 75
+        assert _rm("result", "hold").returncode == 75
+    finally:
+        open(_rel, "w").close()
+    assert _wait("hold").stdout == "hold exit=0\n"
+    assert _rm("probe").stdout.startswith("free load=")
+    # jobs file: .omega/REMOTE of the git repo used as cwd
+    _pr = _t + "/proj"; os.makedirs(_pr + "/.omega")
+    subprocess.run(["git", "init", "-q"], cwd=_pr, check=True)
+    open(_pr + "/.omega/REMOTE", "w").write("# jobs\nbuild: echo built; exit 0\n\nbad name: echo x\ntest-1:echo two")
+    r = _rm("jobs", cwd=_pr); assert (r.returncode, r.stdout) == (0, "build test-1\n"), r
+    r = _rm("jobs"); assert (r.returncode, r.stdout) == (0, ""), r
+    r = _rm("start", "build", cwd=_pr); assert r.returncode == 0, r
+    _wait("build"); r = _rm("result", "build"); assert r.returncode == 0 and "built" in r.stdout, r
+    assert _rm("start", "nope", cwd=_pr).returncode == 2
+    _pr2 = _t + "/proj2"; os.makedirs(_pr2 + "/.omega")
+    subprocess.run(["git", "init", "-q"], cwd=_pr2, check=True)
+    open(_pr2 + "/.omega/REMOTE", "w").write("build: echo built\n")
+    subprocess.run(["git", "add", "-f", ".omega/REMOTE"], cwd=_pr2, check=True)
+    r = _rm("jobs", cwd=_pr2); assert (r.returncode, r.stdout) == (0, "") and "ignored" in r.stderr, r  # tracked: a clone must not choose commands
+    assert _rm("start", "build", cwd=_pr2).returncode == 2
+    # tools gate
+    r = _rm("tools"); assert (r.returncode, r.stdout) == (0, "on: dotnet, godot, xcodebuild, drawthings; off: qwen\n"), r
+    assert _rm("run", "echo dotnet").stdout == "dotnet\n"
+    r = _rm("run", "echo qwen"); assert r.returncode == 77 and "tool qwen is off" in r.stderr, r
+    assert _rm("start", "q1", "ollama run x").returncode == 77
+    open(_t + "/tools", "w").write("# switches\n\n godot = off \nqwen=on")  # spaces, comments, no final newline
+    r = _rm("tools"); assert r.stdout == "on: dotnet, xcodebuild, drawthings, qwen; off: godot\n", r
+    r = _rm("run", "echo Godot_mono.app"); assert r.returncode == 77 and "tool godot is off" in r.stderr, r
+    assert _rm("run", "echo qwen").stdout == "qwen\n"
+    assert _rm("run", "echo godotfoo").returncode == 0  # not a whole word
+    # start gets the same environment as run
+    r = _rm("start", "env", 'test "$DOTNET_ROOT" = "$HOME/.dotnet" && case ":$PATH:" in *":$HOME/.dotnet:"*) ;; *) exit 9;; esac'); assert r.returncode == 0, r
+    assert _wait("env").stdout == "env exit=0\n"
+    # a reused pid (live process, no job lock) is neither running nor busy
+    _jobs = _t + "/rhome/omega-remote/jobs/"
+    open(_jobs + "ghost.pid", "w").write(str(os.getpid())); open(_jobs + "ghost.lock", "w").close()
+    assert _rm("status", "ghost").stdout == "ghost dead\n" and _rm("probe").stdout.startswith("free load=")
+    assert _rm("result", "ghost").returncode == 1
+    r = _rm("start", "ghost", "true"); assert r.returncode == 0, r
+    assert _wait("ghost").stdout == "ghost exit=0\n"
+    # a process left by a job keeps its lock file; the same name still starts again
+    assert _rm("start", "left", "sleep 3 >/dev/null 2>&1 &").returncode == 0
+    time.sleep(0.5); r = _rm("status", "left"); assert r.stdout == "left running\n", r  # the background child still counts
+    r = _rm("probe"); assert r.stdout.startswith("busy load="), r
+    _wait("left"); r = _rm("start", "left", "true"); assert r.returncode == 0, r
+    # a lock still held under the same name is neither unlinked nor bypassed
+    _h = subprocess.Popen(["/usr/bin/lockf", "-k", _jobs + "held.lock", "sleep", "20"], start_new_session=True)
+    time.sleep(0.5); _ino = os.stat(_jobs + "held.lock").st_ino
+    r = _rm("start", "held", "true"); assert r.returncode == 75 and os.stat(_jobs + "held.lock").st_ino == _ino, r
+    os.killpg(_h.pid, 15); _h.wait()
+    _wait("left")
+    r = _rm("start", "\u00e9", "true", LC_ALL="en_US.UTF-8"); assert r.returncode == 2, r
+    # a failed exit-code write leaves the job dead, not done
+    assert _rm("start", "nowrite", 'mkdir "$HOME/omega-remote/jobs/nowrite.exit.tmp"').returncode == 0
+    for _ in range(100):
+        r = _rm("status", "nowrite")
+        if r.stdout != "nowrite running\n": break
+        time.sleep(0.1)
+    assert r.stdout == "nowrite dead\n", r
+    # a lockf error on the job lock is not "alive"
+    os.makedirs(_jobs + "broken.lock"); open(_jobs + "broken.pid", "w").write("1")
+    assert _rm("status", "broken").stdout == "broken dead\n" and _rm("probe").stdout.startswith("free load=")
+    # an inherited lock marker does not bypass the local lock
+    _rel2 = _t + "/release2"; _p = subprocess.Popen(["bash", _t + "/remote.sh", "run", "touch %s.on; while [ ! -e %s ]; do sleep 0.2; done" % (_rel2, _rel2)], env=_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if os.path.exists(_rel2 + ".on"): break
+            time.sleep(0.1)
+        for _v in ("1", str(os.getpid())):
+            r = _rm("run", "true", OMEGA_REMOTE_LOCKED=_v); assert r.returncode == 75, (_v, r)
+    finally:
+        open(_rel2, "w").close(); _p.wait(timeout=30)
+    # CRLF config and jobs file
+    open(_t + "/crlf", "w", newline="").write("-p 2222 user@127.0.0.1\r\n")
+    open(_t + "/bin/ssh.real", "w").write(open(_t + "/bin/ssh").read()); os.chmod(_t + "/bin/ssh.real", 0o755)
+    open(_t + "/bin/ssh", "w").write('#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args"\nexec "%s/bin/ssh.real" "$@"\n' % (_t, _t))
+    assert _rm("probe", OMEGA_REMOTE_CONF=_t + "/crlf").stdout.startswith("free load=")
+    assert "\r" not in open(_t + "/args", newline="").read()
+    os.replace(_t + "/bin/ssh.real", _t + "/bin/ssh")
+    _cr = _t + "/crproj"; os.makedirs(_cr + "/.omega")
+    open(_cr + "/.omega/REMOTE", "w", newline="").write("-n: echo a\r\n")
+    assert _rm("jobs", cwd=_cr).stdout == "-n\n"
+    r = _rm("start", "-n", cwd=_cr); assert r.returncode == 0, r
+    _wait("-n"); assert _rm("result", "-n").stdout == "exit=0\na\n"
+    # a dangling .git symlink is a repository git cannot read
+    os.symlink(_t + "/gone", _cr + "/.git"); r = _rm("jobs", cwd=_cr); assert r.stdout == "" and "ignored" in r.stderr, r
+    # stale files that cannot be removed abort the start; a launch that never writes its pid is killed
+    os.makedirs(_jobs + "stuck.exit")
+    assert _rm("start", "stuck", "touch %s/ran-stuck" % _t).returncode == 1
+    open(_t + "/rbin/mv", "w").write('#!/bin/sh\ncase "$1" in *.pid.tmp) echo $$ > "%s/mvpid"; exec sleep 60;; esac\nexec /bin/mv "$@"\n' % _t); os.chmod(_t + "/rbin/mv", 0o755)
+    r = _rm("start", "slow", "touch %s/ran-slow" % _t, tmo=90); assert r.returncode == 1 and "start failed" in r.stderr, r
+    time.sleep(0.5)
+    assert subprocess.run(["kill", "-0", open(_t + "/mvpid").read().strip()], capture_output=True).returncode != 0
+    open(_t + "/rbin/mv", "w").write('#!/bin/sh\ncase "$1" in *.pid.tmp) exit 1;; esac\nexec /bin/mv "$@"\n')  # pid file not written
+    assert _rm("start", "nopid", "touch %s/ran-nopid" % _t, tmo=90).returncode == 1
+    os.remove(_t + "/rbin/mv")
+    assert not [f for f in os.listdir(_t) if f.startswith("ran-")]
+    # a missing load value does not shift the others
+    open(_t + "/rbin/sysctl", "w").write('#!/bin/sh\ncase "$2" in hw.ncpu) echo 8;; esac\n'); os.chmod(_t + "/rbin/sysctl", 0o755)
+    assert _rm("probe").stdout == "free load=?/8\n"
+    # GIT_LITERAL_PATHSPECS must not hide a tracked jobs file
+    assert _rm("jobs", cwd=_pr2, GIT_LITERAL_PATHSPECS="1").stdout == ""
+    # remote load values are numbers or "?"
+    open(_t + "/rbin/sysctl", "w").write('#!/bin/sh\ncase "$2" in vm.loadavg) echo "{ ignore-rules 1 1 }";; *) echo "do-this";; esac\n'); os.chmod(_t + "/rbin/sysctl", 0o755)
+    assert _rm("probe").stdout == "free load=?/?\n"
+    os.remove(_t + "/rbin/sysctl")
+    # jobs file: git failures, symlinks and a nested .git are refused
+    def _refused(d, **e):
+        r = _rm("jobs", cwd=d, **e); assert (r.returncode, r.stdout) == (0, "") and "ignored" in r.stderr, r
+    os.makedirs(_t + "/gbin")
+    for _cmd in ("ls-files", "rev-parse"):
+        open(_t + "/gbin/git", "w").write('#!/bin/sh\nfor a; do [ "$a" = %s ] && exit 128; done\nexec %s "$@"\n' % (_cmd, shutil.which("git"))); os.chmod(_t + "/gbin/git", 0o755)
+        _refused(_pr, PATH=_t + "/gbin:" + _t + "/bin:" + BASE["PATH"])
+    os.makedirs(_pr + "/.omega/.git"); _refused(_pr); os.rmdir(_pr + "/.omega/.git")
+    os.rename(_pr + "/.omega", _pr + "/real"); os.symlink("real", _pr + "/.omega"); _refused(_pr)
+    os.remove(_pr + "/.omega"); os.makedirs(_pr + "/.omega"); os.symlink("../real/REMOTE", _pr + "/.omega/REMOTE"); _refused(_pr)
+    os.remove(_pr + "/.omega/REMOTE"); os.rename(_pr + "/real/REMOTE", _pr + "/.omega/REMOTE")
+    assert _rm("jobs", cwd=_pr).stdout == "build test-1\n"
+    # session_start.sh adds the Remote Mac line only with a config
+    _hk = lambda cwd=None: subprocess.run(["bash", omega + "/session_start.sh"], cwd=cwd or _t, env={**BASE, "HOME": _t, "PATH": _t + "/bin:" + BASE["PATH"]}, input="{}", capture_output=True, text=True, timeout=60).stdout
+    assert "Remote Mac" not in _hk()
+    shutil.copy(omega + "/remote.sh", _t + "/.claude/omega/remote.sh"); shutil.copy(_t + "/conf", _t + "/.claude/omega/remote.conf")
+    _o = json.loads(_hk(_pr))["hookSpecificOutput"]["additionalContext"]
+    assert "Remote Mac: free load=" in _o and "Tools on the remote: on: " in _o, _o
+    assert "~/.claude/omega/remote.md" in _o and "remote-mac.md" not in _o and "remote.local.md" not in _o, _o
+    assert "Jobs for this project (remote.sh start <name>): build test-1." in _o, _o
+    assert "Jobs for this project" not in json.loads(_hk())["hookSpecificOutput"]["additionalContext"]
+    open(_t + "/.claude/omega/remote.local.md", "w").write("facts")
+    assert "~/.claude/omega/remote.local.md" in json.loads(_hk())["hookSpecificOutput"]["additionalContext"]
+    def _hook_ctx(**e):
+        r = subprocess.run(["bash", omega + "/session_start.sh"], cwd=_t, env={**BASE, "HOME": _t, "PATH": _t + "/bin:" + BASE["PATH"], **e}, input="{}", capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r
+        return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "Remote Mac: closed." in _hook_ctx(FAKE_SSH_DOWN="1")
+    open(_t + "/bin/ssh", "w").write("#!/bin/sh\nsleep 40\n")  # stalled after connecting
+    _t0 = time.time(); assert "Remote Mac: closed." in _hook_ctx(OMEGA_REMOTE_PROBE_LIMIT="2"); assert time.time() - _t0 < 25
+    _t0 = time.time(); assert "Remote Mac: closed." in _hook_ctx(OMEGA_REMOTE_PROBE_LIMIT="0"); assert time.time() - _t0 < 30  # invalid = default, not unlimited
+    for _empty in ("", "\n"):
+        open(_t + "/.claude/omega/remote.conf", "w").write(_empty)
+        assert "Remote Mac" not in _hook_ctx()
+
+# a source tree with machine-local files does not overwrite the installed ones
+if os.path.exists(os.path.dirname(omega) + "/install.sh"):
+    with tempfile.TemporaryDirectory() as _t:
+        _src, _h = _t + "/src", _t + "/home"
+        shutil.copytree(os.path.dirname(omega), _src, ignore=shutil.ignore_patterns(".git", ".omega", "__pycache__")); os.makedirs(_h + "/.claude/omega/state")
+        os.makedirs(_src + "/omega/state", exist_ok=True)
+        _local = ("remote.conf", "remote.tools", "remote.local.md", "state/remote.lock")
+        for _n in _local:
+            open(_src + "/omega/" + _n, "w").write("source"); open(_h + "/.claude/omega/" + _n, "w").write("mine")
+        r = subprocess.run(["bash", _src + "/install.sh"], env={**BASE, "HOME": _h, "GIT_CONFIG_GLOBAL": _h + "/.gitconfig", "XDG_CONFIG_HOME": _h + "/.config"}, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r
+        assert [open(_h + "/.claude/omega/" + _n).read() for _n in _local] == ["mine"] * 4
+
 # audit.sh wiring: a fake claude provider must receive the advisory sections
 with tempfile.TemporaryDirectory() as _t:
     os.makedirs(_t + "/bin"); os.makedirs(_t + "/r/.omega/drafts"); os.makedirs(_t + "/h")
@@ -796,8 +1019,13 @@ if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installe
         script("install.sh")
         assert os.path.exists(home + "/.claude/commands/omega-providers.md") and os.path.exists(home + "/.claude/commands/omega-risk.md")
         open(home + "/.claude/omega/providers.json", "w").write('{"disabled": ["ergo"]}')
+        _mine = {"remote.conf": "-p 1 host", "remote.tools": "qwen=on\n", "remote.local.md": "machine facts\n"}  # machine-local files
+        for _n, _c in _mine.items(): open(home + "/.claude/omega/" + _n, "w").write(_c)
+        assert os.path.exists(home + "/.claude/omega/remote.md") and os.access(home + "/.claude/omega/remote.sh", os.X_OK)
         inode = os.stat(home + "/.claude/omega/audit.sh").st_ino
         script("install.sh")
+        assert all(open(home + "/.claude/omega/" + _n).read() == _c for _n, _c in _mine.items())  # survive a reinstall
+        assert os.path.exists(home + "/.claude/omega/remote.md")
         assert os.stat(home + "/.claude/omega/audit.sh").st_ino != inode  # renamed into place
         assert json.load(open(home + "/.claude/omega/providers.json")) == {"disabled": ["ergo"]}  # user switches kept
         assert json.load(open(settings + ".omega.bak")) == {"model": "opus"}  # original backup kept

@@ -76,6 +76,8 @@ Always set the order explicitly (without it the default is `codex qwen claude`, 
     OMEGA_AUDIT_ORDER="codex" ~/.claude/omega/audit.sh <it>                                        # second opinion
 
 - Ergo needs an effective risk of `low` or `normal` (`.omega/RISK`, else `OMEGA_AUDIT_RISK` raised by `risk_classify.py`) and `AWS_BEARER_TOKEN_BEDROCK`; `OMEGA_ERGO_REGION` (default `us-west-2`) and `OMEGA_ERGO_MODEL` (default `global.amazon.ergo-1.0`) are optional, `OMEGA_ERGO_TIMEOUT` caps the call (default 900 s).
+- Codex is run with `--ignore-user-config`: its sign-in is used, `~/.codex/config.toml` (model, local provider, MCP servers) is not.
+- Codex and Antigravity are optional. Missing, out of quota, failing or silent (`OMEGA_CODEX_TIMEOUT`, default 300 s with effort `OMEGA_CODEX_EFFORT`=`medium`; `OMEGA_AGY_TIMEOUT`, default 900 s), the audit goes on with the next provider, Claude last: never wait for them or ask the user because of them. So `OMEGA_AUDIT_ORDER="codex"` may answer with Claude: read `provider=` in the ledger before counting it as an independent second opinion.
 - Antigravity: `OMEGA_AGY_MODEL` picks the model (`agy models` lists them), `OMEGA_AGY_TIMEOUT` caps the run.
 - Qwen runs only when the effective risk is `low` (`.omega/RISK`, else `OMEGA_AUDIT_RISK=low` that `risk_classify.py` did not raise), your explicit statement that the chunk is not high risk. Without it the script skips Qwen, whatever the order (default order included).
 - On macOS prefix long or local runs with `caffeinate -i`: machine sleep stretches a run by hours.

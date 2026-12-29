@@ -7,7 +7,7 @@
 # OMEGA_AUDIT_MODEL=sonnet|opus|fable (claude provider), OMEGA_AUDIT_RISK=low (required to use Qwen: unset or any other value excludes it),
 # OMEGA_QWEN_TIMEOUT=seconds (default 900). Opt-in providers, only when named in the order: ergo (Amazon Ergo straight
 # from Bedrock, key in AWS_BEARER_TOKEN_BEDROCK, OMEGA_ERGO_REGION / OMEGA_ERGO_MODEL, needs OMEGA_AUDIT_RISK=low|normal) and antigravity
-# (agy CLI, OMEGA_AGY_MODEL, OMEGA_AGY_TIMEOUT=seconds, default 900). OMEGA_ERGO_TIMEOUT=seconds (default 900) caps ergo. One Qwen job at a time on the machine; after a Qwen failure
+# (agy CLI, OMEGA_AGY_MODEL, OMEGA_AGY_TIMEOUT=seconds, default 900). OMEGA_CODEX_TIMEOUT=seconds (default 300) caps codex, OMEGA_CODEX_EFFORT=reasoning effort (default medium). OMEGA_ERGO_TIMEOUT=seconds (default 900) caps ergo. One Qwen job at a time on the machine; after a Qwen failure
 # it is excluded for the rest of the session (OMEGA_QWEN_RETRY=1 lifts the block).
 set -u
 O="$(cd "$(dirname "$0")" && pwd)"; IT="${1:-1}"
@@ -89,9 +89,14 @@ print(json.dumps(best))'; }
 # codex runs read-only inside the repo, so unlike the others it may check the diff against the files.
 # Its answer is read from the last-message file: nothing echoed on the console can become the verdict.
 run_codex() {
-  codex exec --sandbox read-only --skip-git-repo-check -o "$RUN/codex.last" "$P
+  # capped: a codex that keeps reconnecting or hangs must not hold the audit or the panel
+  capped_run "${OMEGA_CODEX_TIMEOUT:-300}" codex exec --ignore-user-config -c "model_reasoning_effort=${OMEGA_CODEX_EFFORT:-medium}" --sandbox read-only --skip-git-repo-check -o "$RUN/codex.last" "$P
 
-NOTE for this session only: you may read repository files to verify the diff (read-only, never modify anything). Never open or print secrets files (Web.config, .env, *.p8, *.pem, keys, credentials): skip them." </dev/null >&2 && cat "$RUN/codex.last"
+NOTE for this session only: you may read repository files to verify the diff (read-only, never modify anything). Never open or print secrets files (Web.config, .env, *.p8, *.pem, keys, credentials): skip them." </dev/null >"$RUN/codex.log" 2>&1  # files, not pipes: a descendant cannot hold the audit open. No user config: a local model_provider there would replace the ChatGPT account
+  local rc=$?
+  cat "$RUN/codex.log" >&2
+  [ $rc = 0 ] || return $rc
+  cat "$RUN/codex.last"  # no answer file: fails
 }
 # OMEGA_CALL=1 only here (and on the panel-summary call), after the secrets guard above: lets the user prompt-secrets hook skip the diff
 run_claude() { local m="${1-${OMEGA_AUDIT_MODEL:-}}"; OMEGA_CALL=1 OMEGA_CHILD=1 claude -p "$P" ${m:+--model "$m"} --no-session-persistence --tools "" </dev/null; }
@@ -335,6 +340,8 @@ fi
 
 if [ "$MODE" = HYBRID_MULTI_MODEL ]; then ORDER="codex qwen claude"; else ORDER="qwen claude codex"; fi
 ORDER=${OMEGA_AUDIT_ORDER:-$ORDER}
+# every other provider is optional: an order without claude still ends with it, never with a stop. any whitespace separates names
+case " ${ORDER//[[:space:]]/ } " in *" claude "*) ;; *) ORDER="$ORDER claude" ;; esac
 for prov in $ORDER; do
   case "$prov" in codex|qwen|claude|ergo|antigravity) ;; *) echo "[audit] unknown provider '$prov', ignored" >&2; continue ;; esac
   [ "$prov" = qwen ] && [ "$RISK" != low ] && { echo "[audit] qwen excluded: effective risk=${RISK:-undeclared} source=$RISK_SRC (needs low)" >&2

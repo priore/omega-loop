@@ -4,7 +4,33 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-29
+
+### Added
+
+- **A second Mac as a parallel worker.** `remote.sh` runs non-urgent work on another Mac over SSH (for example through a reverse tunnel), while this one goes on.
+  - The target is one line of SSH arguments in `~/.claude/omega/remote.conf`; without that file nothing changes.
+  - `probe` prints `closed`, `busy` or `free`, with the remote load per CPU.
+  - `run` executes one job at a time (75 = busy, 69 = closed or not configured) and returns the command's exit status.
+- **Detached remote jobs.** `start`, `status` and `result` keep the log and exit code on the remote, so a dropped connection does not lose a long test run.
+  - A job stays `running` until the processes it left in its group end; .NET build servers are turned off.
+- **Job list per project.** `.omega/REMOTE` holds `name: command` lines; `remote.sh start <name>` runs one. A file tracked by git is ignored.
+- **Tool switches for the remote.** `~/.claude/omega/remote.tools` turns tools on or off with `name=on|off` lines. Only `dotnet`, `godot`, `xcodebuild`, `drawthings` and `qwen` are recognised.
+  - `run` and `start` refuse a command that names a switched-off tool (exit 77); it stops mistakes, it is not a security barrier.
+  - Local LLMs (`qwen`, also `lms` and `ollama`) are off unless turned on; no Qwen task is routed there.
+- **Remote rules in every session.** With a remote configured, the SessionStart hook reports its state and points to `remote.md`; machine facts go in the optional `remote.local.md`.
+
 ### Fixed
+
+- **A hung Codex stopped the whole audit.** `codex exec` was the only reviewer with no time limit.
+  - It is cut at `OMEGA_CODEX_TIMEOUT` (default 300 s) and the panel or the order moves on.
+  - Codex runs with `--ignore-user-config`: a local `model_provider` in `~/.codex/config.toml` no longer replaces the ChatGPT account.
+  - A Codex run that exits 0 without writing its answer is now a failure.
+  - Codex reviews run with reasoning effort `medium` (`OMEGA_CODEX_EFFORT`), so they have a chance to finish within the cap.
+  - An order without Claude now ends with Claude, unless Claude is switched off.
+  - The skill states that optional providers never stop the loop.
+  - The skill's Codex architect call has the same 300 s cap; on error or timeout Claude does the plan.
+  - `codex_takeover.sh` also ignores the user config, but keeps no time limit: it resumes the whole work.
 
 - **Child `claude -p` runs got the SessionStart role tree.** Every child the scripts started re-detected providers and injected the full role tree, changing its behaviour and spending tokens on it.
   - `session_start.sh` exits silently, before reading stdin, when `OMEGA_CHILD=1`.
@@ -302,7 +328,8 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
-[Unreleased]: https://github.com/priore/omega-loop/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/priore/omega-loop/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/priore/omega-loop/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/priore/omega-loop/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/priore/omega-loop/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/priore/omega-loop/compare/v1.9.0...v1.11.0

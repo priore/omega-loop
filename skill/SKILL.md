@@ -10,6 +10,7 @@ Tooling lives in `~/.claude/omega/`. Per-repo state lives in `.omega/` of the cu
 Rules: the writer never reviews its own diff. Project CLAUDE.md rules still win (commit-per-phase confirmations, CHANGELOG, etc.). Never use `--no-verify`.
 
 ## Provider failover
+- Codex, Antigravity, Ergo and Qwen are optional: use them when available, otherwise go on at once with another model. Never stop, wait or ask the user because one is missing, out of quota, failing or silent.
 - Codex out of tokens/erroring: its role (architect, builder, auditor) moves to Claude immediately, without stopping the loop. `audit.sh` does this by itself (next provider in its order).
 - Claude out of tokens: `audit.sh` falls back to Codex; the rest of the loop resumes from the terminal with `~/.claude/omega/codex_takeover.sh` (reads `.omega/` and continues). Claude cannot launch it once exhausted: ask the user to do it, and always keep STATE.json/DECISIONS.log current so resuming is possible.
 - Every provider switch must be written to DECISIONS.log.
@@ -33,7 +34,7 @@ Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Delegate
 
 ## Phase 1 — Recon + Strategy
 1. Read repo rules/docs, detect stack. Validators in `~/.claude/omega/skills/validate.sh <files>` (scad, swift, cs; AngularJS only for repos enabled in `~/.claude/omega/projects.json` or with `OMEGA_NG=1`).
-2. Architect role: Codex mode → `codex exec --sandbox read-only` with `~/.claude/omega/agents/architect_prompt.md`; fallback → do it yourself as architect persona (no code). 
+2. Architect role: Codex mode → `codex exec --sandbox read-only` with `~/.claude/omega/agents/architect_prompt.md`, always capped (`bash -c '. ~/.claude/omega/lib.sh; capped_run 300 codex exec --ignore-user-config -c model_reasoning_effort=medium --sandbox read-only --skip-git-repo-check -o .omega/drafts/architect.out "$1" </dev/null >.omega/drafts/architect.log' _ "$prompt"`); fallback, also on any error or timeout → do it yourself as architect persona (no code). 
 3. Write `.omega/PLAN.md`: goals, invariants, acceptance criteria, exact proof commands. Quote the project rules and guardrails that apply: the auditor sees only the plan and the diff. `audit.sh` adds the language rules (`~/.claude/rules`, else the bundled pack in `~/.claude/omega/rules`) and lint warnings for the changed files by itself as advisory sections; quote only what must be mandatory.
    Every decision in the plan carries a `Source:` line (file:line, command output or link); an unproven one is `Source: guess` plus what would settle it. PLAN.md opens with `## Guesses`.
 4. GATE: show the plan, guesses first, get explicit user approval (AskUserQuestion) before any edit.

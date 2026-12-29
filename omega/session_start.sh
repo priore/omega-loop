@@ -8,7 +8,24 @@ S=$(OMEGA_MAIN_MODEL="${OMEGA_MAIN_MODEL:-$HM}" OMEGA_NOWRITE=1 python3 "$HOME/.
 MODE=$(printf '%s' "$S" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["mode"])' 2>/dev/null || echo UNKNOWN)
 DEL=$(printf '%s' "$S" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["delegate"])' 2>/dev/null || echo sonnet)
 MM=$(printf '%s' "$S" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["main_model"])' 2>/dev/null)
-python3 -I - "$MODE" "$DEL" "$MM" <<'PY'
+RS=; RT=; RJ=; RL=
+RC="${OMEGA_REMOTE_CONF:-$HOME/.claude/omega/remote.conf}"; RA=()
+[ -r "$RC" ] && IFS=$' \t\r\n' read -r -a RA < "$RC"  # empty = unconfigured, as in remote.sh
+if [ ${#RA[@]} -gt 0 ] && [ -x "$HOME/.claude/omega/remote.sh" ]; then
+  PL=${OMEGA_REMOTE_PROBE_LIMIT:-8}
+  case "$PL" in ''|*[!0-9]*|0*) PL=8;; esac  # alarm 0 would mean no limit
+  # hard wall-clock limit on the whole process group: a stalled remote must not cost the session its context
+  RS=$(OMEGA_REMOTE_CONNECT=3 perl -e '$t = shift; $p = fork; defined $p or exit 1;
+    unless ($p) { setpgrp(0, 0); exec @ARGV; exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$p; print "closed\n"; exit 0 }; alarm $t; waitpid $p, 0' \
+    "$PL" "$HOME/.claude/omega/remote.sh" probe </dev/null 2>/dev/null)
+  RS=${RS%%$'\n'*}
+  RS=${RS:-closed}  # configured but the probe printed nothing
+  RT=$("$HOME/.claude/omega/remote.sh" tools </dev/null 2>/dev/null)
+  RJ=$("$HOME/.claude/omega/remote.sh" jobs </dev/null 2>/dev/null)
+  [ -e "$HOME/.claude/omega/remote.local.md" ] && RL=1
+fi
+python3 -I - "$MODE" "$DEL" "$MM" "$RS" "$RT" "$RJ" "$RL" <<'PY'
 import json,sys
 brain = any(m in sys.argv[3].lower() for m in ("fable", "opus"))
 tree = """ROLE TREE (mandatory, from the first message; do not wait for the user to restate it):
@@ -21,5 +38,10 @@ tree = """ROLE TREE (mandatory, from the first message; do not wait for the user
 ctx=tree+f"""OMEGA-LOOP ACTIVE (global). Provider mode: {sys.argv[1]} (Codex re-detected each session). Delegate model for non-orchestrator work: {sys.argv[2]} (local Qwen if the prompt fits its context > Sonnet; Haiku if the orchestrator is Sonnet). Delegate side tasks with: OMEGA_MAIN_MODEL=<brain model> ~/.claude/omega/subagent.sh "<prompt>"; when Qwen is available, that call is made by the checking subordinate (Agent tool), not by you.
 For any non-trivial code change (multi-step feature/fix/refactor) in a git repo, follow the `omega-loop` skill protocol: plan with approval gate, builder edits, isolated adversarial audit via ~/.claude/omega/audit.sh (writer never reviews own diff; you choose the auditor per chunk: read ~/.claude/omega/audit-routing.md first), verify, commit per project rules. Every applied change must be audited: an edit made after an APPROVED verdict voids it. Skip for questions, reading code, one-line trivial edits. Project CLAUDE.md rules take precedence.
 Other sessions may be running on this machine: run every heavy local job (image generation, TTS, VM boot, big build, local model batch) as ~/.claude/omega/heavy.sh <timeout-seconds> <command...> so they do not run together (exit 75 = still busy after the wait: do not bypass it on your own, retry later or tell the user). Never wrap audit.sh or subagent.sh."""
+if sys.argv[4]:
+    jobs = f" Jobs for this project (remote.sh start <name>): {sys.argv[6]}." if sys.argv[6] else ""
+    local = " and ~/.claude/omega/remote.local.md (machine facts)" if sys.argv[7] else ""
+    ctx += f"""
+Remote Mac: {sys.argv[4]}. Tools on the remote: {sys.argv[5]}.{jobs} When the tunnel is open, send non-urgent parallel work (slow tests, headless probes, batch analysis) with ~/.claude/omega/remote.sh run <command>, never leave it idle; keep on this Mac what the next step waits for. Rules in ~/.claude/omega/remote.md{local}; project rules take precedence."""
 print(json.dumps({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":ctx}}))
 PY

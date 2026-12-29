@@ -1,10 +1,35 @@
 # OMEGA-LOOP
 
-Version 1.13.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
+Version 1.14.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · [MIT](LICENSE)
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
-OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen, OpenAI [Codex](https://github.com/openai/codex), Amazon [Ergo](https://aws.amazon.com/products/ergo/) and Google [Antigravity CLI](https://antigravity.google/docs/cli/headless)** are called in when they are the right choice, and any of them can be switched off. You need only Claude Code: the rest is detected automatically and used when present.
+OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen, OpenAI [Codex](https://github.com/openai/codex), Amazon [Ergo](https://aws.amazon.com/products/ergo/) and Google [Antigravity CLI](https://antigravity.google/docs/cli/headless)** are called in when they are the right choice, and any of them can be switched off. Have a second Mac? It can work [in parallel](#a-second-mac-as-a-parallel-worker) over SSH on the slow jobs while this one goes on. You need only Claude Code: the rest is detected automatically and used when present.
+
+## Contents
+
+* [Why you would want it](#why-you-would-want-it)
+* [Quick start](#quick-start)
+* [Which models do you have?](#which-models-do-you-have)
+  * [Keys and sign-in for each model](#keys-and-sign-in-for-each-model)
+* [Adaptive model routing](#adaptive-model-routing)
+  * [Reviews: judgment inside hard limits](#reviews-judgment-inside-hard-limits)
+  * [Many projects open at once](#many-projects-open-at-once)
+  * [A second Mac as a parallel worker](#a-second-mac-as-a-parallel-worker)
+  * [Side tasks: a simple rule](#side-tasks-a-simple-rule)
+  * [Level by task shape](#level-by-task-shape)
+  * [Switching models off and on](#switching-models-off-and-on)
+* [How the loop works](#how-the-loop-works)
+  * [When a model runs out of tokens](#when-a-model-runs-out-of-tokens)
+* [Performance](#performance)
+* [How to use it](#how-to-use-it)
+* [Automatic code checks](#automatic-code-checks-what-it-is-tuned-for)
+* [Security and privacy](#security-and-privacy)
+* [Uninstall](#uninstall)
+* [FAQ](#faq)
+* [Contributing](#contributing)
+* [Support Development](#support-development)
+* [License](#license)
 
 ```mermaid
 flowchart TD
@@ -28,6 +53,8 @@ flowchart TD
     V -- "No: fix and review again" --> C
     V -- Yes --> T[Build and tests]
     T --> Z([Commit, following<br/>your project's rules])
+    C -. "slow, nobody waiting<br/>(optional)" .-> M["Second Mac over SSH<br/>parallel worker"]
+    M -. "exit code and log" .-> T
 ```
 
 ## Why you would want it
@@ -38,6 +65,7 @@ In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the cha
 
 | Killer feature | What it gives you |
 |---|---|
+| **A second Mac works in parallel** | Optional: slow tests, headless checks and batch jobs run over SSH on another Mac, even behind a reverse tunnel, while this one goes on. |
 | **The writer never reviews itself** | The reviewer is a separate session that never sees the conversation that produced the change. Its job is to find flaws. |
 | **The model adapts to the severity** | A rename and an authentication change do not deserve the same reviewer. The coordinator weighs risk, urgency, size, token budget and the state of your local model. |
 | **Risk detected for you** | A classifier reads the diff and raises auth, crypto, SQL, locks and migrations to high risk on its own. It never lowers a risk; `/omega-risk` sets it by hand. |
@@ -112,6 +140,10 @@ Only Claude is required. Set up the others when you want them; each is picked up
 **Codex (OpenAI).**
 1. Install the [Codex CLI](https://github.com/openai/codex) (`npm install -g @openai/codex`).
 2. Run `codex login` and sign in with your ChatGPT account (Plus, Pro, Team), or use an OpenAI API key from [platform.openai.com](https://platform.openai.com) → *API keys* as the Codex documentation describes.
+
+Omega uses Codex only through its CLI, with `--ignore-user-config`: that sign-in, not the model or provider set in `~/.codex/config.toml`. Magnitude is used only for local Qwen; there is no need to connect Codex to it.
+
+Codex is optional. A review that fails or passes `OMEGA_CODEX_TIMEOUT` (default 300 s) goes to the next provider.
 
 **Amazon Ergo (Bedrock API key).**
 1. In the [AWS console](https://console.aws.amazon.com/bedrock), open Amazon Bedrock → *API keys* and generate a key ([AWS guide](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html)). Choose an expiry; copy the key, it is shown only once.
@@ -209,6 +241,91 @@ Sessions of different projects share one lock for heavy local work, so they do n
   * Limit: `heavy.sh` jobs skip the memory check only while Magnitude is the active local server. If LM Studio answers on port 1234, or no server answers, they wait while macOS memory is short, as before.
 * Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; a command's own exit code 124 or 130 looks like a timeout or an interruption, and its own 75 or 90 is reported as 1.
 
+### A second Mac as a parallel worker
+
+If you have another Mac reachable over SSH, OMEGA-LOOP can give it the work nobody is waiting for (slow tests, headless checks, batch analysis) while this one goes on.
+
+#### Set it up, step by step
+
+**Main Mac** is the one running Claude Code. **Second Mac** is the helper. In the commands, replace `user` with your account name on the other machine and `second.local` or `main.local` with its name or IP address.
+
+**1. Second Mac: allow SSH.** *System Settings → General → Sharing → Remote Login*: on, only for your user.
+
+**2. Main Mac: create a key and copy it over** (skip `ssh-keygen` if you already have a key).
+
+```bash
+ssh-keygen -t ed25519
+ssh-copy-id user@second.local
+ssh -o BatchMode=yes user@second.local true && echo OK
+```
+
+The last line must print `OK` without asking for a password. The first time you connect, compare the fingerprint shown with the one of the other Mac before answering yes.
+
+**3. Second Mac: install the tools.** `git` (`xcode-select --install`) and whatever your jobs need: the .NET SDK, Godot, Python and so on.
+
+**4. Second Mac: keep it awake.** *System Settings → Energy* (or *Battery → Options*): prevent sleep while the display is off. A sleeping Mac does not answer.
+
+**5. Main Mac: tell OMEGA-LOOP where it is.**
+
+```bash
+echo 'user@second.local' > ~/.claude/omega/remote.conf
+~/.claude/omega/remote.sh probe
+```
+
+`free` or `busy` means it works; `closed` means SSH does not get through (repeat the test of step 2). Open a new chat and you are done.
+
+**6. Optional.** Describe the second Mac (tools, paths, limits) in `~/.claude/omega/remote.local.md`, so sessions know what it can do. Updates keep this file and `remote.conf`. Without `remote.conf` the feature is off.
+
+**7. Optional: choose which tools it may run.** Write `~/.claude/omega/remote.tools` on the main Mac, one `name=on` or `name=off` per line (empty lines and `#` comments are ignored).
+
+```
+dotnet=on
+godot=on
+xcodebuild=on
+drawthings=on
+qwen=off
+```
+
+* `qwen` also covers `lms` and `ollama`, and is off unless you turn it on. The other listed tools are allowed unless set to `off`. Only these five names are recognised: any other line is ignored.
+* `run` and `start` refuse a command that names a switched-off tool (exit 77), and new sessions are told which tools are on. This stops mistakes; it is not a security barrier, since a script can launch a tool indirectly.
+* `qwen=on` only removes the block: OMEGA-LOOP does not route its own Qwen tasks to the second Mac.
+
+#### If the main Mac cannot reach the second one: reverse tunnel
+
+Use this when the second Mac sits behind a firewall or VPN but can itself connect to the main one. On a company-managed Mac, check first that your company allows it.
+
+1. Main Mac: turn on *Remote Login* too.
+2. Second Mac: run `ssh-keygen -t ed25519`, then `ssh-copy-id user@main.local`.
+3. Main Mac: its public key must be in `~/.ssh/authorized_keys` of the second Mac (the content of `~/.ssh/id_ed25519.pub`).
+4. Second Mac: open the tunnel and leave the window open.
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:2222:127.0.0.1:22 user@main.local
+```
+
+5. Main Mac: use `-p 2222 user@127.0.0.1` as the line in `remote.conf`, where `user` is the account on the **second** Mac.
+
+The tunnel stops when that window closes or the connection drops. To keep it up, run the same command from a LaunchAgent with `KeepAlive` on the second Mac.
+
+#### Commands
+
+| Command (`~/.claude/omega/remote.sh ...`) | Effect |
+|---|---|
+| `probe` | `closed`, `busy` or `free`, with the load per CPU |
+| `run <command...>` | Runs the command there and returns its exit status |
+| `start <name> [command...]` | Starts a detached job |
+| `status [name]` | Shows the jobs |
+| `result <name>` | Prints the exit code and the last 30 lines, and returns that code |
+| `tools` | Lists the tools switched on and off |
+| `jobs` | Lists the job names of the current project |
+
+Commands run in the home directory of the second Mac.
+
+* One job at a time: a busy remote exits with 75, a closed or unconfigured one with 69, a switched-off tool with 77. A job's own 69, 75 or 77 is reported as 1. A connection lost during `run` or `start` (ssh status 255) exits with 69, and so does a command that itself exits with 255. A shell startup file on the second Mac that prints text makes it look `closed`.
+* A `start` job stays `running` until the processes it left in its group end. A daemon that leaves the group is not seen.
+* `.omega/REMOTE` lists a project's usual jobs, one `name: command` per line, so `start <name>` needs no command. A file tracked by git is ignored.
+* Each new session is told whether the remote is reachable and to follow [omega/remote.md](omega/remote.md).
+
 ### Side tasks: a simple rule
 
 **Role tree (every session, injected by the SessionStart hook):** the selected model is the brain. With Fable or Opus it only coordinates and verifies (no code, no side work). The writer is local Qwen if the task fits its context, else Sonnet (`OMEGA_WRITE=1 subagent.sh`: Edit/Write, no Bash). The auditor is isolated (usually Opus, see audit-routing.md). Haiku is the muletto for side tasks.
@@ -246,6 +363,7 @@ You normally never need these.
 | `.omega/RISK` | `low`, `normal` or `high` (set with `/omega-risk`): overrides the variable and the automatic classifier for the project |
 | `OMEGA_DISABLED` | Providers switched off for this run only, for example `"ergo antigravity"` |
 | `AWS_BEARER_TOKEN_BEDROCK`, `OMEGA_ERGO_REGION`, `OMEGA_ERGO_MODEL`, `OMEGA_ERGO_TIMEOUT` | Bedrock API key for Ergo, region (default `us-west-2`), model (default `global.amazon.ergo-1.0`), time cap in seconds (default 900) |
+| `OMEGA_CODEX_TIMEOUT`, `OMEGA_CODEX_EFFORT` | Seconds allowed for a Codex review (default 300) and its reasoning effort (default `medium`) |
 | `OMEGA_AGY_MODEL`, `OMEGA_AGY_TIMEOUT` | Antigravity model and time cap in seconds (default 900) |
 | `OMEGA_QWEN_TIMEOUT` | Seconds allowed for a Qwen run (default 900) |
 | `OMEGA_QWEN_MAX_BYTES` | Replaces the prompt budget when the context is known |

@@ -12,7 +12,8 @@ mkdir -p "$DEST/omega" "$DEST/skills/omega-loop" "$DEST/commands"
 # replace files by rename, never in place: bash reads a running script incrementally, and another
 # session may be in the middle of an audit
 put() { cp "$1" "$2.new.$$" && mv -f "$2.new.$$" "$2"; }
-(cd "$SRC/omega" && find . -type f ! -path '*/__pycache__/*') | while IFS= read -r f; do
+# the source tree's own machine-local files never replace the installed ones
+(cd "$SRC/omega" && find . -type f ! -path '*/__pycache__/*' ! -path './state/*' ! -path './remote.conf' ! -path './remote.tools' ! -path './remote.local.md') | while IFS= read -r f; do
   mkdir -p "$DEST/omega/$(dirname "$f")"
   put "$SRC/omega/$f" "$DEST/omega/$f"
 done
