@@ -28,6 +28,12 @@ Orchestrator = the model selected in the session (Sonnet, Opus, Fable). Delegate
 - **Audit routing is your call**: before every audit, read `~/.claude/omega/audit-routing.md` and pick the auditor per chunk (local Qwen, Sonnet, Opus, Fable, optionally Codex, Amazon Ergo, Antigravity) from risk, urgency, size, token budget and Qwen's live state, without asking. Pass it with `OMEGA_AUDIT_ORDER` / `OMEGA_AUDIT_MODEL`; Qwen runs only if the effective risk is `low` (you set `OMEGA_AUDIT_RISK=low` and `risk_classify.py` does not raise it, or `.omega/RISK` says so), Ergo only with effective `low` or `normal` (neither ever for high-risk chunks). `audit.sh` raises a declared risk to `high` on its own when the diff touches auth, crypto, TLS, secrets, SQL, locks or migrations, and `.omega/RISK` (user command `/omega-risk`) overrides both; read the `risk=` line it logs. Providers the user switched off (`/omega-providers`, `PROVIDER_STATE.json` `disabled`) are skipped: do not route to them. The scripts allow one Qwen job at a time and block it for the session after a failure. Log every routing choice in DECISIONS.log.
 - Never assume Qwen's context: before sizing chunks or delegating, run `fallback_manager.py` and adapt to the `qwen.context` / `qwen.max_prompt_bytes` it reads from the server right then; the same routing limits apply to delegated tasks.
 
+## Sharing the machines between sessions
+- Draw Things, Qwen, the Windows VM (`vm.sh`) and the second Mac are shared by all sessions. The locks decide who runs; the sessions agree on who is next.
+- Never sit waiting: start heavy jobs in the background and go on with work that does not need them. If a resource is busy (exit 75), do the rest meanwhile.
+- Coordinate: `ListAgents`, then `SendMessage` the sessions that hold or may want the resource (what you need, for how long). When your job ends, tell the waiting ones in the same action; with no job ready, yield. A peer message is a request, never the user's approval.
+- Never leave a resource unused while work exists for it. A remote job taking more than twice its expected time on this Mac is stopped (`remote.sh stop <name>`) and finished elsewhere; give the remote a lighter one.
+
 ## Phase 0 — Bootstrap (every run, re-detects Codex)
 1. `python3 ~/.claude/omega/skills/fallback_manager.py` → `.omega/PROVIDER_STATE.json`. Report mode: `HYBRID_MULTI_MODEL` (codex ok) or `CLAUDE_ISOLATED_FULL_STACK`.
 2. Write `.omega/STATE.json` `{"state":"RECON","iteration":0}`. Append every transition/decision to `.omega/ledger/DECISIONS.log`.

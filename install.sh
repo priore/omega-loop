@@ -13,7 +13,7 @@ mkdir -p "$DEST/omega" "$DEST/skills/omega-loop" "$DEST/commands"
 # session may be in the middle of an audit
 put() { cp "$1" "$2.new.$$" && mv -f "$2.new.$$" "$2"; }
 # the source tree's own machine-local files never replace the installed ones
-(cd "$SRC/omega" && find . -type f ! -path '*/__pycache__/*' ! -path './state/*' ! -path './remote.conf' ! -path './remote.tools' ! -path './remote.local.md') | while IFS= read -r f; do
+(cd "$SRC/omega" && find . -type f ! -path '*/__pycache__/*' ! -path './state/*' ! -path './remote.conf' ! -path './vm.conf' ! -path './vm.remote.conf' ! -path './remote.tools' ! -path './remote.local.md') | while IFS= read -r f; do
   mkdir -p "$DEST/omega/$(dirname "$f")"
   put "$SRC/omega/$f" "$DEST/omega/$f"
 done
@@ -23,6 +23,8 @@ if [ -n "$KEEP" ]; then printf '%s\n' "$KEEP" > "$DEST/omega/projects.json"; els
 put "$SRC/skill/SKILL.md" "$DEST/skills/omega-loop/SKILL.md"
 put "$SRC/commands/omega-providers.md" "$DEST/commands/omega-providers.md"  # /omega-providers; providers.json itself is never touched
 put "$SRC/commands/omega-risk.md" "$DEST/commands/omega-risk.md"  # /omega-risk
+put "$SRC/commands/omega-vm.md" "$DEST/commands/omega-vm.md"  # /omega-vm
+put "$SRC/commands/omega-remote.md" "$DEST/commands/omega-remote.md"  # /omega-remote
 chmod +x "$DEST"/omega/*.sh "$DEST"/omega/skills/*.sh "$DEST"/omega/skills/*.py
 
 # SessionStart hook in settings.json (with backup, idempotent)
@@ -53,3 +55,10 @@ echo "OMEGA-LOOP v$(cat "$SRC/VERSION") installed. Open a NEW Claude Code chat a
 command -v codex >/dev/null && echo "Codex detected: hybrid mode active." || echo "Codex not detected: running Claude-only (it will be picked up automatically if you install it)."
 command -v agy >/dev/null && echo "Antigravity CLI detected: available as the 'antigravity' auditor (sign in once with an interactive 'agy')."
 echo "Switch providers on or off with /omega-providers (or ~/.claude/omega/providers.sh)."
+# guided setup of dependencies and Windows VM: only with a person at the terminal
+if [ -t 0 ] && [ -t 1 ]; then
+  printf 'Run the guided setup now (dependencies, Windows VM)? [y/N] '; read -r a || a=
+  case "$a" in y|Y|yes) bash "$SRC/setup.sh" || echo "Setup not finished: run ./setup.sh again.";; esac
+else
+  echo "Guided setup (dependencies, Windows VM): ./setup.sh"
+fi

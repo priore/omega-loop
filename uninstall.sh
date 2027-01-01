@@ -14,5 +14,5 @@ if os.path.exists(p):
         json.dump(s, open(p, "w"), indent=2)
 PY
 rm -rf "$HOME/.claude/omega" "$HOME/.claude/skills/omega-loop"
-rm -f "$HOME/.claude/commands/omega-providers.md" "$HOME/.claude/commands/omega-risk.md"
+rm -f "$HOME/.claude/commands/omega-providers.md" "$HOME/.claude/commands/omega-risk.md" "$HOME/.claude/commands/omega-vm.md" "$HOME/.claude/commands/omega-remote.md"
 echo "OMEGA-LOOP removed."

@@ -4,6 +4,52 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Added
+
+- **Easier, privacy-safe setup of the Windows VM and the second Mac.**
+  - `omega/guest/windows-setup.ps1` is the only source of the Windows block, used by `setup.sh` and `/omega-vm`; it fails clearly when not elevated.
+  - `/omega-vm` can serve it as one `irm ... | iex` line on the VM's shared or host-only network only, for at most 15 minutes.
+  - New `/omega-remote` and `remote-setup.sh`: a reverse tunnel between the two Macs with pinned host keys, a forwarding-only tunnel key and `remote-setup.sh remove`.
+  - Limits: `remote-setup.sh`, `/omega-remote` and the Windows script file have not been run on a real second Mac or guest.
+- **The Windows VM keeps working when its address changes, and `/omega-vm`.**
+  - `setup.sh` saves `-o HostKeyAlias=omega-vm-<name>` in `ssh=` and offers the address found on the VM host as default.
+  - If the configured address does not answer and `ssh=` has a `HostKeyAlias`, `vm.sh` tries the addresses from the hypervisor (`utmctl ip-address`, `vmrun getGuestIPAddress`, `prlctl list -o ip`) and the DHCP leases with `StrictHostKeyChecking=yes`: only a host already saved under the alias passes. Without the alias no address is tried.
+  - `vm.sh ip <type> <name> <cli>` prints those candidates; `OMEGA_VM_LEASES` replaces the lease files read.
+  - New command `/omega-vm` diagnoses and reconfigures the VM; the "no SSH answer" message (exit 70) points to it.
+  - A UTM VM that cannot save its state stays paused: it is resumed and Windows is shut down instead.
+  - Run for real on 2027-01-01 (UTM on the second Mac, wrong configured address found again through the DHCP leases).
+- **Windows VM next to Qwen and Draw Things.** `vm.sh run [-i] <timeout> "<command>"` starts a Parallels, VMware or UTM VM, runs the command (one string) over SSH and suspends the VM again.
+  - Config in `~/.claude/omega/vm.conf` (this Mac) and `vm.remote.conf` (second Mac); the installer keeps both. stdin reaches the guest only with `-i`.
+  - The VM never runs with local Qwen or Draw Things on its host: it takes the Qwen and Magnitude locks itself (900 s wait here, none on the second Mac), never through `heavy.sh`.
+  - Running LM Studio, Ollama and Magnitude models are unloaded first; a failed unload aborts before the VM starts (exit 75). Draw Things is never quit (exit 75 if it is working).
+  - The second Mac is tried first, this Mac otherwise. A VM that was already running is left running; after a failed suspend the marker stays unless the VM is positively suspended or stopped.
+  - Sessions with a VM configured are told to use it only when indispensable.
+  - A hung tool does not keep the locks: VM and model commands are limited to `OMEGA_VM_CMD_WAIT` seconds (default 300); slow actions go on while their service is alive, up to `OMEGA_VM_CMD_MAX` (default 3600).
+  - With a VM you had started yourself, unloaded Magnitude models are not loaded back beside it.
+  - UTM over SSH (second Mac): `utmctl` runs in the logged-in graphical session through a one-shot launchd job.
+  - Limits: no real VMware run; `utmctl ip-address`, `vmrun getGuestIPAddress` and `prlctl list -o ip` are not verified on a running VM.
+- **Parallels Standard support.** Its command line cannot start or suspend a VM.
+  - `vm.sh` opens the VM in the Parallels app (a paused one is resumed first through the command line, if it works).
+  - At the end Windows is shut down over SSH, never forced; after `OMEGA_VM_STOP_WAIT` seconds (default 180) you get a warning and the marker stays.
+  - After releasing a VM it started, `vm.sh` quits the Parallels app unless another VM is still running.
+  - Run for real on 2026-12-31.
+- **Sharing the machines between sessions.** New rule in the skill and in the SessionStart hook for Draw Things, Qwen, the Windows VM and the second Mac.
+  - Heavy jobs start in the background; a busy resource means doing other work, not waiting.
+  - Sessions agree turns with `ListAgents` and `SendMessage`; a peer message is a request, not the user's approval.
+  - It is an instruction to the model, not enforced by the scripts.
+- **Load limit and job stop for the second Mac.** The remote counts as busy above 1.5 load per CPU (`OMEGA_REMOTE_MAX_LOAD`).
+  - `probe` says `busy`, `run` and `start` exit with 75; an unreadable load is not overloaded.
+  - `remote.sh stop <name>` ends only that detached job (process group, TERM then KILL), writes exit code 143 and keeps the log. It needs no free remote; closed remote exits 69.
+  - `remote.md` tells sessions to move a job that takes more than twice the expected time: read `result`, `stop`, finish the rest locally or elsewhere, give the remote a lighter job.
+
+- **Guided setup.** `setup.sh`, offered by `install.sh` at a terminal: checks dependencies, installs only after a yes, finds the VMs (`vm.sh list`), creates the SSH key, prints one PowerShell block for Windows, tests the connection and writes the VM config. Not run for real on a new machine.
+
+### Changed
+
+- **Heavy-job rule in new sessions.** A Windows VM is no longer listed among the jobs for `heavy.sh`.
+  - It goes through `vm.sh`, which takes the locks itself.
+- **README.** VM setup and shared-machines sections, updated diagrams and a component diagram.
+
 ## [1.14.0] - 2026-12-29
 
 ### Added

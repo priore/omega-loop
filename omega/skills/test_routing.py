@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-check for the Qwen context budget: python3 omega/skills/test_routing.py"""
 import os
-import json, re, shutil, subprocess, tempfile, time
+import json, re, shutil, signal, subprocess, tempfile, time
 import fallback_manager
 from fallback_manager import codex_budget, delegate, disabled, ergo_config, lmstudio_pick, magnitude_pick, max_prompt_bytes, ollama_pick, qwen_local
 
@@ -777,6 +777,9 @@ with tempfile.TemporaryDirectory() as _t:
     open(_t + "/bin/ssh", "w").write('#!/bin/sh\nif [ -n "$FAKE_SSH_DOWN" ]; then exit 255; fi\nfor a; do last=$a; done\nHOME="%s/rhome" PATH="%s/rbin:$PATH" exec sh -c "$last"\n' % (_t, _t))
     open(_t + "/rbin/pgrep", "w").write('#!/bin/sh\nexit ${FAKE_PGREP:-1}\n')
     os.chmod(_t + "/bin/ssh", 0o755); os.chmod(_t + "/rbin/pgrep", 0o755)
+    # fake sysctl: a fixed low load, so the tests never depend on this host's real load (FAKE_LOAD overrides)
+    _sysctl = '#!/bin/sh\ncase "$2" in vm.loadavg) echo "{ ${FAKE_LOAD:-0.10} 0.10 0.10 }";; hw.ncpu) echo 8;; esac\n'
+    open(_t + "/rbin/sysctl", "w").write(_sysctl); os.chmod(_t + "/rbin/sysctl", 0o755)
     open(_t + "/conf", "w").write("-p 2222 user@127.0.0.1")  # no trailing newline
     _env = lambda **e: {**BASE, "PATH": _t + "/bin:" + BASE["PATH"], "OMEGA_REMOTE_CONF": _t + "/conf", "OMEGA_REMOTE_TOOLS": _t + "/tools", **e}
     def _rm(*a, inp="", cwd=None, tmo=30, **e): return subprocess.run(["bash", _t + "/remote.sh", *a], env=_env(**e), input=inp, capture_output=True, text=True, timeout=tmo, cwd=cwd or _t)
@@ -934,7 +937,26 @@ with tempfile.TemporaryDirectory() as _t:
     # remote load values are numbers or "?"
     open(_t + "/rbin/sysctl", "w").write('#!/bin/sh\ncase "$2" in vm.loadavg) echo "{ ignore-rules 1 1 }";; *) echo "do-this";; esac\n'); os.chmod(_t + "/rbin/sysctl", 0o755)
     assert _rm("probe").stdout == "free load=?/?\n"
-    os.remove(_t + "/rbin/sysctl")
+    open(_t + "/rbin/sysctl", "w").write(_sysctl)
+    # overload: load above 1.5 per CPU (8 CPUs: 12) is busy; comma decimals ok; OMEGA_REMOTE_MAX_LOAD overrides
+    assert _rm("probe", FAKE_LOAD="11,90").stdout == "free load=11,90/8\n"
+    assert _rm("probe", FAKE_LOAD="12,10").stdout == "busy load=12,10/8\n"
+    r = _rm("run", "true", FAKE_LOAD="20.00"); assert r.returncode == 75, r
+    assert _rm("start", "ov", "true", FAKE_LOAD="20.00").returncode == 75
+    assert _rm("probe", FAKE_LOAD="20.00", OMEGA_REMOTE_MAX_LOAD="3").stdout.startswith("free load=")
+    assert _rm("probe", FAKE_LOAD="20.00", OMEGA_REMOTE_MAX_LOAD="2,4").stdout.startswith("busy load=")  # 2.4 * 8 = 19.2 < 20
+    # stop: ends only that job, writes exit=143, keeps the log, needs no busy check
+    assert _rm("start", "sl", "echo begun; sleep 60").returncode == 0
+    assert _rm("start", "other", "true", FAKE_LOAD="0.1").returncode == 75  # one job at a time
+    assert _rm("status", "sl").stdout == "sl running\n"
+    r = _rm("stop", "sl", FAKE_LOAD="20.00"); assert r.returncode == 0 and "stopped sl" in r.stdout, r  # works on an overloaded remote
+    assert _rm("status", "sl").stdout == "sl exit=143\n"
+    r = _rm("result", "sl"); assert r.returncode == 143 and "begun" in r.stdout, r
+    assert _rm("probe").stdout.startswith("free load=")
+    r = _rm("stop", "sl"); assert r.returncode == 0 and "already ended" in r.stdout, r
+    r = _rm("stop", "nope"); assert r.returncode == 0 and "unknown" in r.stdout, r
+    assert _rm("stop").returncode == 2 and _rm("stop", "bad name").returncode == 2 and _rm("stop", "a", "b").returncode == 2
+    assert _rm("stop", "sl", FAKE_SSH_DOWN="1").returncode == 69
     # jobs file: git failures, symlinks and a nested .git are refused
     def _refused(d, **e):
         r = _rm("jobs", cwd=d, **e); assert (r.returncode, r.stdout) == (0, "") and "ignored" in r.stderr, r
@@ -983,6 +1005,66 @@ if os.path.exists(os.path.dirname(omega) + "/install.sh"):
         assert r.returncode == 0, r
         assert [open(_h + "/.claude/omega/" + _n).read() for _n in _local] == ["mine"] * 4
 
+# setup.sh: nothing happens without a yes; with the answers it writes the VM config
+_setup = os.path.dirname(omega) + "/setup.sh"
+if os.path.exists(_setup):
+    with tempfile.TemporaryDirectory() as _t:
+        os.makedirs(_t + "/bin"); os.makedirs(_t + "/d"); os.makedirs(_t + "/h")
+        shutil.copytree(omega + "/guest", _t + "/d/guest")
+        for _n in ("brew", "npm"):
+            open(_t + "/bin/" + _n, "w").write('#!/bin/sh\necho "$0 $*" >> "%s/installs"\n' % _t); os.chmod(_t + "/bin/" + _n, 0o755)
+        open(_t + "/bin/ssh", "w").write('#!/bin/sh\n[ -z "$FAKE_DENY" ] || { echo "Permission denied (publickey)." >&2; exit 255; }\necho WINHOST\n'); os.chmod(_t + "/bin/ssh", 0o755)
+        open(_t + "/d/vm.sh", "w").write('case "$1" in ip) [ -z "${FAKE_IP:-}" ] || echo "$FAKE_IP";; *) printf "utm\\tMy Win\\t/x/utmctl\\n";; esac\n')
+        def _su(answers, **e):
+            return subprocess.run(["bash", _setup], input=answers, env={**BASE, "HOME": _t + "/h", "PATH": _t + "/bin:/usr/bin:/bin", "OMEGA_SETUP_DIR": _t + "/d", "OMEGA_SETUP_APPS": _t + "/apps", **e}, capture_output=True, text=True, timeout=60)
+        r = _su(""); assert r.returncode == 0 and not os.path.exists(_t + "/installs") and not os.path.exists(_t + "/h/.ssh") and not os.path.exists(_t + "/d/vm.conf"), r
+        # claude missing (yes/no), codex, LM Studio; then VM: yes, number, key, ip, user, write
+        _ans = "n\nn\nn\ny\n1\ny\n192.168.64.5\ndan\ny\n"
+        r = _su(_ans); _pub = open(_t + "/h/.ssh/omega_vm.pub").read().strip()
+        assert not os.path.exists(_t + "/installs") and _pub in r.stdout and "Add-WindowsCapability" in r.stdout and "administrators_authorized_keys" in r.stdout and "__OMEGA_PUBKEY__" not in r.stdout and "$k = '%s'" % _pub in r.stdout, r
+        assert open(_t + "/d/vm.conf").read() == "type=utm\nname=My Win\ncli=/x/utmctl\nssh=-i %s/h/.ssh/omega_vm -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=omega-vm-MyWin-3444919927 dan@192.168.64.5\n" % _t, r
+        os.remove(_t + "/d/vm.conf")
+        r = _su("n\nn\nn\ny\n1\ny\n\ndan\ny\n", FAKE_IP="10.0.0.9"); assert "IP address of Windows [10.0.0.9]" in r.stdout and open(_t + "/d/vm.conf").read().endswith("-o HostKeyAlias=omega-vm-MyWin-3444919927 dan@10.0.0.9\n"), r  # Enter takes the default
+        os.remove(_t + "/d/vm.conf")
+        r = _su("n\nn\nn\ny\n1\ny\n192.168.64.5\ndan\nn\n", FAKE_DENY="1"); assert "refused the key" in r.stdout and not os.path.exists(_t + "/d/vm.conf"), r
+        r = _su("n\nn\nn\ny\n1\ny\n1;reboot\ndan\n"); assert "Invalid address" in r.stdout and not os.path.exists(_t + "/d/vm.conf"), r
+
+# remote-setup.sh: temp HOME, fake launchctl and nc, so nothing real is read or started
+with tempfile.TemporaryDirectory() as _t:
+    _h = _t + "/h"; os.makedirs(_t + "/bin"); os.makedirs(_h + "/.ssh"); os.makedirs(_h + "/Library/LaunchAgents")
+    open(_t + "/bin/launchctl", "w").write('#!/bin/sh\necho "$*" >> "%s/calls"\n[ "$1" != print ] || [ -e "%s/loaded" ] || exit 1\n[ "$1" != bootstrap ] || : > "%s/loaded"\n' % (_t, _t, _t))
+    open(_t + "/bin/nc", "w").write('#!/bin/sh\nexit ${FAKE_NC:-0}\n')
+    open(_t + "/bin/ps", "w").write('#!/bin/sh\nprintf "%s\\n" "$FAKE_PS"\n')  # never the real process list
+    for _n in ("launchctl", "nc", "ps"): os.chmod(_t + "/bin/" + _n, 0o755)
+    open(_t + "/hostkey", "w").write("ssh-ed25519 AAAAremote\n")
+    _auth, _pl = _h + "/.ssh/authorized_keys", _h + "/Library/LaunchAgents/com.omega.tunnel.plist"
+    open(_auth, "w").write("ssh-ed25519 AAAAmine me")  # no trailing newline
+    _good = ["main.local", "dan", "ssh-ed25519 AAAAhost", "ssh-ed25519 AAAAclient x@y"]
+    def _rs(*a, inp="y\n", **e): return subprocess.run(["bash", omega + "/remote-setup.sh", *a], env={**BASE, "HOME": _h, "PATH": _t + "/bin:" + BASE["PATH"], "OMEGA_HOST_KEY": _t + "/hostkey", **e}, input=inp, capture_output=True, text=True, timeout=60)
+    _clean = lambda: open(_auth).read() == "ssh-ed25519 AAAAmine me" and not os.path.exists(_pl) and not os.path.exists(_h + "/.ssh/omega_tunnel")
+    for _i, _v in ((0, "-oProxyCommand=x"), (0, "a b"), (1, "-l"), (1, "a;b"), (2, "ssh-rsa AAAA"), (2, "ssh-ed25519 AAAA\nssh-ed25519 BBBB"), (3, "ssh-ed25519 A</string>"), (4, "22"), (4, "2222;x"), (4, "70000")):
+        _bad = _good + ["2222"]; _bad[_i] = _v
+        r = _rs(*_bad); assert r.returncode == 1 and "invalid" in r.stderr and _clean(), (_v, r)
+    assert _rs("main.local").returncode == 2
+    assert _rs(*_good, inp="n\n").returncode == 1 and _clean()
+    r = _rs(*_good, FAKE_NC="1"); assert r.returncode == 1 and "Remote Login" in r.stderr and _clean(), r
+    open(_h + "/Library/LaunchAgents/other.plist", "w").write('<?xml version="1.0"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>/usr/bin/ssh</string><string>-NR</string><string>1:a:2</string></array></dict></plist>')
+    r = _rs(*_good); assert r.returncode == 1 and "other.plist" in r.stdout and _clean() and not os.path.exists(_t + "/calls"), r
+    os.remove(_h + "/Library/LaunchAgents/other.plist")
+    for _c in ("/usr/bin/ssh -N -R 2222:127.0.0.1:22 a@b", "/opt/homebrew/bin/autossh -M 0 -NR127.0.0.1:2222:127.0.0.1:22 a@b", "ssh -o RemoteForward=2222 a@b"):
+        r = _rs(*_good, FAKE_PS=_c); assert r.returncode == 1 and "already exists" in r.stdout and _clean() and not os.path.exists(_t + "/calls") and not os.path.exists(_h + "/.ssh/omega_tunnel_known_hosts"), (_c, r)
+    r = _rs(*_good); assert r.returncode == 0, r
+    _pub = open(_h + "/.ssh/omega_tunnel.pub").read().strip()
+    assert "tunnel-key: " + _pub in r.stdout and "host-key: ssh-ed25519 AAAAremote" in r.stdout and "PRIVATE" not in r.stdout, r
+    assert open(_auth).read() == 'ssh-ed25519 AAAAmine me\nfrom="127.0.0.1,::1" ssh-ed25519 AAAAclient omega-remote-main\n'
+    assert open(_h + "/.ssh/omega_tunnel_known_hosts").read() == "omega-main ssh-ed25519 AAAAhost\n"
+    _p = open(_pl).read()
+    assert all("<string>%s</string>" % _v in _p for _v in ("127.0.0.1:2222:127.0.0.1:22", "StrictHostKeyChecking=yes", "ExitOnForwardFailure=yes", "BatchMode=yes", "IdentitiesOnly=yes", "dan@main.local")) and "<key>KeepAlive</key><true/>" in _p
+    os.remove(_t + "/calls")
+    r = _rs(*_good, FAKE_PS="/usr/bin/ssh -i %s/.ssh/omega_tunnel -R 127.0.0.1:2222:127.0.0.1:22 dan@main.local" % _h); assert r.returncode == 0 and open(_pl).read() == _p and open(_h + "/.ssh/omega_tunnel.pub").read().strip() == _pub and open(_auth).read().count("AAAAclient") == 1, r
+    assert "bootstrap" not in open(_t + "/calls").read()  # unchanged and loaded: the tunnel is not restarted
+    r = _rs("remove"); assert r.returncode == 0 and open(_auth).read() == "ssh-ed25519 AAAAmine me\n" and not os.path.exists(_pl) and not os.path.exists(_h + "/.ssh/omega_tunnel"), r
+
 # audit.sh wiring: a fake claude provider must receive the advisory sections
 with tempfile.TemporaryDirectory() as _t:
     os.makedirs(_t + "/bin"); os.makedirs(_t + "/r/.omega/drafts"); os.makedirs(_t + "/h")
@@ -1004,6 +1086,175 @@ with tempfile.TemporaryDirectory() as _t:
     _p = _audit("diff --git a/r.md b/r.md\n--- a/r.md\n+++ b/r.md\n@@ -1 +1,2 @@\n x\n+text\n")[0]
     assert "## LANGUAGE RULES (advisory)" not in _p and "## LINT WARNINGS (advisory)" not in _p
 
+# vm.sh: fake prlctl/ssh/pgrep/lms in a temp PATH, temp copy of omega; the VM is suspended only when we started it
+with tempfile.TemporaryDirectory() as _t:
+    os.makedirs(_t + "/bin"); os.makedirs(_t + "/o")
+    shutil.copy(omega + "/vm.sh", _t + "/o/vm.sh")
+    _src = open(_t + "/o/vm.sh").read(); assert "[p]rl_vm_app|[v]mware-vmx|[Q]EMULauncher" in _src
+    # VM process names that match nothing: a real VM on this host must not decide the ping test
+    open(_t + "/o/vm.sh", "w").write(_src.replace("[p]rl_vm_app|[v]mware-vmx|[Q]EMULauncher", "[p]rl_vm_zz|[v]m-zz"))
+    _fake = {"prlctl": '#!/bin/sh\necho "$1 $2" >> "$FAKE_VMSTATE.calls"\n[ -z "${FAKE_PRL_FAIL:-}" ] || { echo "State: stopped"; exit 1; }\ncase "$1" in list) [ "$3" != -o ] || { printf "STATUS\\n%s\\n" "${FAKE_OTHER:-$(cat "$FAKE_VMSTATE")}"; exit 0; }; printf "State: %s\\nHome: /vms/W.pvm/config.pvs\\n" "$(cat "$FAKE_VMSTATE")";; start) [ -z "${FAKE_STD:-}" ] || exit 255; echo running > "$FAKE_VMSTATE";; suspend) [ -z "${FAKE_STD:-}" ] || exit 255; echo begin >> "$FAKE_VMSTATE.susp"; sleep ${FAKE_SUSPEND:-0}; [ -n "${FAKE_STUCK:-}" ] || echo suspended > "$FAKE_VMSTATE";; esac\n',
+             "ssh": '#!/bin/sh\nfor a; do last=$a; done\n[ -z "${FAKE_ALIVE:-}" ] || { echo "$*" >> "$FAKE_VMSTATE.ssh"; case " $* " in *" HostName=$FAKE_ALIVE "*) ;; *) exit 255;; esac; }\ncase "$last" in shutdown*) [ -n "${FAKE_STUCK:-}" ] || echo stopped > "$FAKE_VMSTATE"; exit ${FAKE_SHUT_RC:-0};; esac\n[ "$last" = exit ] && { [ -z "${FAKE_SSH_DAEMON:-}" ] || sleep 8 >/dev/null 2>&1 & exit 0; }\necho "guest:$last"\ncase "$last" in slow*) echo "$last start" >> "$FAKE_VMSTATE.ev"; sleep 2; echo "$last end" >> "$FAKE_VMSTATE.ev";; esac\ncat\n',
+             "pgrep": '#!/bin/sh\ncase "$*" in *rl_vm_zz*) exec /usr/bin/pgrep "$@";; *M\\ Studio*) exit ${FAKE_PG_LMS:-1};; "-x ollama") exit ${FAKE_PG_OLLAMA:-1};; "-x DrawThings") exit ${FAKE_PG_DT:-1};; esac\nexit 1\n',
+             "lms": '#!/bin/sh\ncase "$1" in ps) [ -z "${FAKE_PS_SLEEP:-}" ] || { sleep "$FAKE_PS_SLEEP"; true; }; echo "${FAKE_LMS:-[]}";; unload) [ -z "${FAKE_UNLOAD_SLEEP:-}" ] || { sleep "$FAKE_UNLOAD_SLEEP"; true; }; exit ${FAKE_UNLOAD_RC:-0};; esac\n',
+             "magnitude": '#!/bin/sh\nif [ "$2" = list ]; then echo \'{"models":[{"modelId":"m1","acquisitionState":{"residencyState":{"_tag":"Ready"}}}]}\'; else echo "$2 $3" >> "$FAKE_VMSTATE.mag"; [ "$2" = stop ] && exit ${FAKE_MAG_STOP_RC:-0}; exit 0; fi\n',
+             "ollama": '#!/bin/sh\necho "NAME ID"\n', "curl": '#!/bin/sh\nexit ${FAKE_CURL:-7}\n', "lsof": '#!/bin/sh\nexit 1\n', "osascript": '#!/bin/sh\necho quit-app >> "$FAKE_VMSTATE.calls"\n', "open": '#!/bin/sh\necho "open $1" >> "$FAKE_VMSTATE.calls"; echo running > "$FAKE_VMSTATE"\n'}
+    for _n, _c in _fake.items(): open(_t + "/bin/" + _n, "w").write(_c); os.chmod(_t + "/bin/" + _n, 0o755)
+    open(_t + "/vm.conf", "w").write("# test\ntype=parallels\nname=Win\nssh=user@guest\n")
+    open(_t + "/vm.remote.conf", "w").write("type=parallels\nname=RWin\nssh=user@guest\n")
+    os.makedirs(_t + "/h/.claude/omega/state")  # the remote session's locks live under HOME
+    _vmenv = {**BASE, "HOME": _t + "/h", "PATH": _t + "/bin:" + BASE["PATH"], "OMEGA_STATE_DIR": _t + "/o/state", "OMEGA_VM_CONF": _t + "/vm.conf",
+              "OMEGA_VM_REMOTE_CONF": _t + "/none", "FAKE_VMSTATE": _t + "/vmstate", "OMEGA_VM_BOOT_WAIT": "10", "SSH_CONNECTION": ""}
+    def _vmp(*a, state="stopped", stdin="", **e):  # Popen form, for concurrent runs
+        open(_t + "/vmstate", "w").write(state + "\n")
+        return subprocess.Popen(["bash", _t + "/o/vm.sh", *a], env={**_vmenv, **e}, cwd=_t, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    def _vm(*a, state="stopped", stdin="", **e):
+        for _s in (".calls", ".mag", ".ev"):
+            if os.path.exists(_t + "/vmstate" + _s): os.remove(_t + "/vmstate" + _s)
+        open(_t + "/vmstate", "w").write(state + "\n")
+        return subprocess.run(["bash", _t + "/o/vm.sh", *a], env={**_vmenv, **e}, cwd=_t, capture_output=True, text=True, timeout=120, input=stdin)
+    _calls = lambda: open(_t + "/vmstate.calls").read() if os.path.exists(_t + "/vmstate.calls") else ""
+    r = _vm("run", "20", "echo hi"); assert r.returncode == 0 and r.stdout == "guest:echo hi\n", r
+    assert open(_t + "/vmstate").read().strip() == "suspended" and not os.path.exists(_t + "/o/state/vm.started")  # we started it: suspended
+    r = _vm("run", "20", "echo hi", state="running"); assert r.returncode == 0 and r.stdout == "guest:echo hi\n", r
+    assert open(_t + "/vmstate").read().strip() == "running"  # the user's VM is left alone
+    assert _vm("run", "20", "true", OMEGA_VM_CONF=_t + "/none").returncode == 69
+    r = _vm("run", "-i", "20", "x", stdin="in\n", FAKE_CURL="0"); assert r.stdout == "guest:x\nin\n", r  # -i: stdin reaches the guest
+    assert open(_t + "/vmstate.mag").read() == "stop m1\nload m1\n"  # Magnitude model unloaded, then loaded back
+    assert _vm("run", "20", "x", stdin="in\n").stdout == "guest:x\n"  # no -i: the guest sees an empty stdin
+    _gen = '[{"status":"generating"}]'
+    assert _vm("run", "20", "true", FAKE_LMS=_gen, FAKE_PG_LMS="0").returncode == 75  # busy: lockf and session 76 both end as 75
+    # a failed unload aborts before the VM starts; the Magnitude model stopped so far is loaded back
+    r = _vm("run", "20", "true", FAKE_LMS='[{"status":"idle"}]', FAKE_PG_LMS="0", FAKE_UNLOAD_RC="1")
+    assert r.returncode == 75 and "start Win" not in _calls() and "cannot unload" in r.stderr, r
+    r = _vm("run", "20", "true", FAKE_LMS="Error: no server", FAKE_PG_LMS="0")  # unreadable state: nothing unloaded, VM not started
+    assert r.returncode == 75 and "start Win" not in _calls() and "cannot parse" in r.stderr, r
+    assert _vm("run", "20", "true", FAKE_PG_LMS="2").returncode == 75 and "start Win" not in _calls()  # pgrep failed
+    r = _vm("run", "20", "true", FAKE_CURL="0", FAKE_MAG_STOP_RC="1")
+    assert r.returncode == 75 and "start Win" not in _calls() and open(_t + "/vmstate.mag").read() == "stop m1\n", r  # a failed stop is not loaded back
+    r = _vm("run", "20", "true", FAKE_PG_OLLAMA="0"); assert r.returncode == 0 and "ollama" not in r.stderr, r
+    os.rename(_t + "/bin/ollama", _t + "/ollama.off")  # a running Ollama that cannot be unloaded keeps the VM down
+    r = _vm("run", "20", "true", FAKE_PG_OLLAMA="0", PATH=_t + "/bin:/usr/bin:/bin"); assert r.returncode == 75 and "start Win" not in _calls(), r
+    os.rename(_t + "/ollama.off", _t + "/bin/ollama")
+    r = _vm("run", "20", "true", FAKE_SSH_DAEMON="1"); assert r.returncode == 0, r  # a daemon left by ssh holds no lock
+    for _l in ("qwen.lock", "qwen.magnitude.lock"):
+        assert subprocess.run(["/usr/bin/lockf", "-k", "-s", "-t", "0", _t + "/o/state/" + _l, "true"]).returncode == 0, _l
+    r = _vm("run", "20", "true", FAKE_PG_DT="2"); assert r.returncode == 75 and "start Win" not in _calls(), r  # pgrep failed
+    r = _vm("run", "20", "true", FAKE_STUCK="1", FAKE_CURL="0")  # suspend says ok but the VM stays up: marker kept, no reload
+    assert r.returncode == 0 and "could not suspend" in r.stderr and os.path.exists(_t + "/o/state/vm.started"), r
+    assert open(_t + "/vmstate.mag").read() == "stop m1\n"
+    os.remove(_t + "/o/state/vm.started")
+    r = _vm("run", "20", "echo s", FAKE_STD="1")  # Parallels Standard: opened by the app, Windows shut down afterwards
+    assert r.returncode == 0 and r.stdout == "guest:echo s\n" and "open /vms/W.pvm\n" in _calls(), r
+    assert open(_t + "/vmstate").read().strip() == "stopped" and not os.path.exists(_t + "/o/state/vm.started")
+    r = _vm("run", "20", "true", FAKE_STD="1", FAKE_SHUT_RC="255")  # the guest dropped ssh while shutting down
+    assert open(_t + "/vmstate").read().strip() == "stopped" and not os.path.exists(_t + "/o/state/vm.started") and "could not" not in r.stderr, r
+    r = _vm("run", "20", "true", FAKE_STD="1", FAKE_STUCK="1", OMEGA_VM_STOP_WAIT="1")  # Windows does not stop: warn, keep the marker
+    assert "could not suspend" in r.stderr and os.path.exists(_t + "/o/state/vm.started"), r
+    os.remove(_t + "/o/state/vm.started")
+    r = _vm("run", "20", "true"); assert r.returncode == 0 and "quit-app" in _calls(), r  # app closed with the VM
+    r = _vm("run", "20", "true", FAKE_OTHER="running"); assert r.returncode == 0 and "quit-app" not in _calls(), r  # another VM is up
+    r = _vm("run", "20", "true", state="running"); assert r.returncode == 0 and "quit-app" not in _calls(), r  # the user's VM
+    r = _vm("run", "20", "true", state="running", FAKE_CURL="0")  # the user's VM stays up: no model reloaded beside it
+    assert r.returncode == 0 and open(_t + "/vmstate.mag").read() == "stop m1\n" and "stay unloaded" in r.stderr, r
+    # a marker left by a killed session: the VM is ours, suspended after the run
+    open(_t + "/o/state/vm.started", "w").write("parallels Other\n")  # another VM's marker does not claim this one
+    r = _vm("run", "20", "true", state="running"); assert r.returncode == 0 and open(_t + "/vmstate").read().strip() == "running", r
+    assert not os.path.exists(_t + "/o/state/vm.started")  # the stale marker is dropped
+    os.rename(_t + "/bin/magnitude", _t + "/magnitude.off")  # server up, CLI missing: abort
+    r = _vm("run", "20", "true", FAKE_CURL="0", PATH=_t + "/bin:/usr/bin:/bin"); assert r.returncode == 75 and "start Win" not in _calls(), r
+    os.rename(_t + "/magnitude.off", _t + "/bin/magnitude")
+    open(_t + "/o/state/vm.started", "w").write("parallels Win\n")
+    r = _vm("run", "20", "true", state="running"); assert r.returncode == 0, r
+    assert open(_t + "/vmstate").read().strip() == "suspended" and not os.path.exists(_t + "/o/state/vm.started")
+    r = _vm("run", "20", "true", FAKE_PRL_FAIL="1"); assert r.returncode == 70 and "start Win" not in _calls(), r  # output of a failed prlctl is ignored
+    # a hung tool is killed: the run gives up as busy instead of keeping the locks
+    _t0 = time.time(); r = _vm("run", "20", "true", FAKE_PG_LMS="0", FAKE_LMS='[{"status":"idle"}]', FAKE_UNLOAD_SLEEP="30", OMEGA_VM_CMD_WAIT="1", OMEGA_VM_CMD_MAX="3")
+    assert r.returncode == 75 and "start Win" not in _calls() and time.time() - _t0 < 20, r
+    # slower than CMD_WAIT but its service answers the ping: left to finish
+    r = _vm("run", "20", "true", FAKE_PG_LMS="0", FAKE_LMS='[{"status":"idle"}]', FAKE_UNLOAD_SLEEP="4", OMEGA_VM_CMD_WAIT="1")
+    assert r.returncode == 0 and "start Win" in _calls(), r
+    _t0 = time.time(); r = _vm("run", "20", "true", FAKE_PG_LMS="0", FAKE_PS_SLEEP="30", OMEGA_VM_CMD_WAIT="1")
+    assert r.returncode == 75 and "start Win" not in _calls() and time.time() - _t0 < 20, r
+    # no VM process: the ping (real pgrep) fails and the hung suspend is killed long before CMAX
+    _t0 = time.time(); r = _vm("run", "20", "true", FAKE_SUSPEND="30", OMEGA_VM_CMD_WAIT="1", OMEGA_VM_CMD_MAX="60")
+    assert r.returncode == 0 and time.time() - _t0 < 25 and open(_t + "/vmstate").read().strip() == "stopped", r
+    # UTM over SSH: utmctl goes through a one-shot launchd job (the fake launchctl runs its script)
+    for _n, _c in {"utmctl": '#!/bin/sh\necho "$1 $2" >> "$FAKE_VMSTATE.calls"\n[ -n "${FAKE_LAUNCHD:-}" ] || { echo "not from SSH" >&2; exit 0; }\ncase "$1" in status) cat "$FAKE_VMSTATE";; start) echo started > "$FAKE_VMSTATE";; suspend) [ -z "${FAKE_NOSAVE:-}" ] && echo stopped > "$FAKE_VMSTATE" || echo paused > "$FAKE_VMSTATE";; esac\n',
+                   "launchctl": '#!/bin/sh\n[ "$1" = bootstrap ] || exit 0\n[ -z "${FAKE_NOGUI:-}" ] || exit 1\nFAKE_LAUNCHD=1 bash "$(sed -n "s|.*<string>/bin/bash</string><string>\\([^<]*\\)</string>.*|\\1|p" "$3")"\n'}.items():
+        open(_t + "/bin/" + _n, "w").write(_c); os.chmod(_t + "/bin/" + _n, 0o755)
+    open(_t + "/vm.utm.conf", "w").write("type=utm\nname=My Win\nssh=user@guest\ncli=%s/bin/utmctl\n" % _t)
+    _u = dict(OMEGA_VM_CONF=_t + "/vm.utm.conf", SSH_CONNECTION="1 2 3 4")
+    r = _vm("run", "20", "echo u", **_u); assert r.returncode == 0 and r.stdout == "guest:echo u\n" and "start My Win" in _calls(), r
+    assert open(_t + "/vmstate").read().strip() == "stopped" and not os.path.exists(_t + "/o/state/vm.started")
+    r = _vm("run", "20", "true", FAKE_NOGUI="1", **_u); assert r.returncode == 70 and "graphical session" in r.stderr, r
+    r = _vm("run", "20", "true", FAKE_NOSAVE="1", **_u)  # cannot save state: resumed, then Windows shut down
+    assert r.returncode == 0 and "shutting Windows down" in r.stderr and open(_t + "/vmstate").read().strip() == "stopped", r
+    assert _calls().count("start My") == 2, _calls()
+    r = _vm("run", "20", "true", OMEGA_VM_CONF=_t + "/vm.utm.conf"); assert r.returncode == 70, r  # no output from utmctl: unknown, not "stopped"
+    # two sessions are serialised: the second does not start before the first suspended
+    a = _vmp("run", "20", "slow-a"); time.sleep(0.7); b = _vmp("run", "20", "slow-b")
+    assert a.communicate(timeout=60)[0].startswith("guest:slow-a") and b.communicate(timeout=60)[0].startswith("guest:slow-b")
+    assert open(_t + "/vmstate.ev").read() == "slow-a start\nslow-a end\nslow-b start\nslow-b end\n"
+    assert open(_t + "/vmstate").read().strip() == "suspended" and not os.path.exists(_t + "/o/state/vm.started")
+    # SIGTERM to the whole group: the locks stay held until the suspend has finished
+    if os.path.exists(_t + "/vmstate.susp"): os.remove(_t + "/vmstate.susp")
+    open(_t + "/vmstate", "w").write("stopped\n")
+    a = subprocess.Popen(["bash", _t + "/o/vm.sh", "run", "20", "slow-t"], env={**_vmenv, "FAKE_SUSPEND": "3"}, cwd=_t, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.7); os.killpg(a.pid, signal.SIGTERM)
+    for _ in range(100):
+        if os.path.exists(_t + "/vmstate.susp"): break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    for _l in ("qwen.lock", "qwen.magnitude.lock"):
+        assert subprocess.run(["/usr/bin/lockf", "-k", "-s", "-t", "0", _t + "/o/state/" + _l, "true"]).returncode == 75, _l
+    assert a.wait(timeout=30) == 130 and open(_t + "/vmstate").read().strip() == "suspended" and not os.path.exists(_t + "/o/state/vm.started")
+    # remote: the fake remote.sh rewrites 75 to 1 like the real one; a busy remote must still fall back to local
+    open(_t + "/o/remote.sh", "w").write('[ "$1" = probe ] && { echo free; exit 0; }\ncase "$2" in *"cat >"*) [ -z "${FAKE_RFAIL:-}" ] || exit 1;; esac\nunset OMEGA_STATE_DIR\nPATH="$FAKE_RPATH:$PATH" bash -c "$2"; rc=$?\n[ $rc != 75 ] || rc=1\nexit $rc\n')
+    _rv = dict(OMEGA_VM_REMOTE_CONF=_t + "/vm.remote.conf", FAKE_RPATH=_t + "/rbin")
+    os.makedirs(_t + "/rbin"); open(_t + "/rbin/lms", "w").write("#!/bin/sh\necho '%s'\n" % _gen); os.chmod(_t + "/rbin/lms", 0o755)
+    open(_t + "/rbin/pgrep", "w").write('#!/bin/sh\ncase "$*" in *DrawThings) exit 1;; esac\nexit 0\n'); os.chmod(_t + "/rbin/pgrep", 0o755)  # LM Studio looks running there
+    r = _vm("run", "20", "echo r", **_rv)
+    assert r.returncode == 0 and r.stdout == "guest:echo r\n" and "generating" in r.stderr and "start Win" in _calls() and "start RWin" not in _calls(), r
+    os.remove(_t + "/rbin/lms"); os.remove(_t + "/rbin/pgrep")  # remote free: the VM of the second Mac is used, under its locks
+    r = _vm("run", "20", "echo r", **_rv)
+    assert r.returncode == 0 and r.stdout == "guest:echo r\n" and "start RWin" in _calls() and "start Win" not in _calls(), r
+    assert os.path.exists(_t + "/omega-remote/vm.sh") and not os.path.exists(_t + "/omega-remote/vm.started")
+    # this fake remote.sh keeps HOME=$_t/h, so the lock held below is the one the remote session takes (the rhome
+    # used by the ssh fake of the remote.sh tests does not apply here)
+    # remote lock held (another session on the second Mac): local fallback, the remote VM is not touched
+    _held = subprocess.Popen(["/usr/bin/lockf", "-k", "-s", "-t", "0", _t + "/h/.claude/omega/state/qwen.lock", "sleep", "20"]); time.sleep(0.5)
+    r = _vm("run", "20", "echo r", **_rv)
+    assert r.returncode == 0 and "start Win" in _calls() and "start RWin" not in _calls(), r
+    _held.terminate(); _held.wait()
+    # failed copy to the remote: local fallback
+    r = _vm("run", "20", "echo r", FAKE_RFAIL="1", **_rv)
+    assert r.returncode == 0 and "start Win" in _calls() and "start RWin" not in _calls(), r
+    r = _vm("list", OMEGA_VM_APPS=_t + "/noapps"); assert r.returncode == 0 and r.stdout.startswith("parallels\t"), r
+    assert _vm("run", "0", "true").returncode == 2 and _vm("bogus").returncode == 2 and _vm("run", "20", "a", "b").returncode == 2
+    # changed address: the configured one is dead, a candidate from the leases answers
+    open(_t + "/leases", "w").write("{\n\tname=Win\n\tip_address=127.0.0.1\n\tip_address=999.1.1.1\n}\nlease 10.1.1.1 {\n  option routers 10.5.5.5;\n}\n  ip_address=10.9.8.7\nip_address=10.1.1.1\nip_address=1.2.3.4.5\nip_address=169.254.1.1\n")
+    open(_t + "/vm.alias.conf", "w").write("type=parallels\nname=Win\nssh=-o HostKeyAlias=x user@guest\n")
+    _al = dict(FAKE_ALIVE="10.9.8.7", OMEGA_VM_LEASES=_t + "/leases", OMEGA_VM_SCAN_AFTER="0")
+    r = _vm("ip", "parallels", "Win", "prlctl", **_al); assert r.returncode == 0 and r.stdout == "10.1.1.1\n10.9.8.7\n", r
+    assert _vm("ip", "parallels", "Win").returncode == 2  # wrong argument count
+    if os.path.exists(_t + "/vmstate.ssh"): os.remove(_t + "/vmstate.ssh")
+    r = _vm("run", "20", "echo hi", OMEGA_VM_CONF=_t + "/vm.alias.conf", **_al); assert r.returncode == 0 and r.stdout == "guest:echo hi\n", r
+    _sl = open(_t + "/vmstate.ssh").read().splitlines()
+    assert "HostName=10.1.1.1" in "".join(_sl) and "-o HostName=10.9.8.7 -o StrictHostKeyChecking=yes -o HostKeyAlias=x user@guest" in _sl[-1] and "echo hi" in _sl[-1], _sl
+    assert "999.1.1.1" not in "".join(_sl) and "127.0.0.1" not in "".join(_sl)
+    os.remove(_t + "/vmstate.ssh")
+    r = _vm("run", "20", "true", OMEGA_VM_CONF=_t + "/vm.alias.conf", **{**_al, "FAKE_ALIVE": "10.0.0.1", "OMEGA_VM_BOOT_WAIT": "0", "OMEGA_VM_SCAN_AFTER": "30"})
+    _sl = open(_t + "/vmstate.ssh").read().splitlines(); assert r.returncode == 70 and "HostName=10.9.8.7" in "".join(_sl) and "HostName" not in _sl[-1] and "user@guest" in _sl[-1], (r, _sl)
+    # many stale leases before the live one: later scans go on where the previous one stopped
+    open(_t + "/leases.long", "w").write("".join("ip_address=10.2.0.%d\n" % i for i in range(1, 16)) + "ip_address=10.9.8.7\n")
+    _slow = open(_t + "/bin/ssh").read()
+    open(_t + "/bin/ssh", "w").write(_slow.replace("*) exit 255;; esac", "*) case \" $* \" in *HostName=*) sleep 3;; esac; exit 255;; esac"))
+    r = _vm("run", "20", "echo hi", OMEGA_VM_CONF=_t + "/vm.alias.conf", **{**_al, "OMEGA_VM_LEASES": _t + "/leases.long", "OMEGA_VM_BOOT_WAIT": "90"}); assert r.returncode == 0 and r.stdout == "guest:echo hi\n", r
+    open(_t + "/bin/ssh", "w").write(_slow)
+    os.remove(_t + "/vmstate.ssh")  # without HostKeyAlias no candidate is tried
+    r = _vm("run", "20", "true", OMEGA_VM_BOOT_WAIT="1", **_al); assert r.returncode == 70 and "/omega-vm" in r.stderr and "HostName" not in open(_t + "/vmstate.ssh").read(), r
+
 # installer and uninstaller, in a throwaway HOME
 root = os.path.dirname(omega)
 if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installed copy
@@ -1017,7 +1268,9 @@ if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installe
             assert r.returncode == 0, r
         script("uninstall.sh")  # settings without hooks
         script("install.sh")
-        assert os.path.exists(home + "/.claude/commands/omega-providers.md") and os.path.exists(home + "/.claude/commands/omega-risk.md")
+        assert os.path.exists(home + "/.claude/commands/omega-providers.md") and os.path.exists(home + "/.claude/commands/omega-risk.md") and os.path.exists(home + "/.claude/commands/omega-vm.md")
+        assert all(os.path.exists(home + "/.claude/" + _n) for _n in ("commands/omega-remote.md", "omega/guest/windows-setup.ps1"))
+        assert os.access(home + "/.claude/omega/remote-setup.sh", os.X_OK)
         open(home + "/.claude/omega/providers.json", "w").write('{"disabled": ["ergo"]}')
         _mine = {"remote.conf": "-p 1 host", "remote.tools": "qwen=on\n", "remote.local.md": "machine facts\n"}  # machine-local files
         for _n, _c in _mine.items(): open(home + "/.claude/omega/" + _n, "w").write(_c)
@@ -1033,7 +1286,8 @@ if os.path.exists(root + "/install.sh"):  # repo checkout only, not the installe
         assert not [f for _, _, fs in os.walk(home + "/.claude/omega") for f in fs if ".new." in f or f.endswith(".pyc")]
         script("uninstall.sh")
         assert not os.path.exists(home + "/.claude/omega") and "session_start" not in open(settings).read()
-        assert not os.path.exists(home + "/.claude/commands/omega-providers.md") and not os.path.exists(home + "/.claude/commands/omega-risk.md")
+        assert not os.path.exists(home + "/.claude/commands/omega-providers.md") and not os.path.exists(home + "/.claude/commands/omega-risk.md") and not os.path.exists(home + "/.claude/commands/omega-vm.md")
+        assert not os.path.exists(home + "/.claude/commands/omega-remote.md")
 with tempfile.TemporaryDirectory() as d:  # snapshot.sh: no hook runs, new secret-looking files stay out, a repeat is deduplicated
     snap = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "snapshot.sh"))
     g = lambda *a: subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=t", *a], cwd=d, capture_output=True, text=True, check=True).stdout.strip()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# remote.sh probe | tools | jobs | status [name] | result <name> | run <command...> | start <name> [command...]
+# remote.sh probe | tools | jobs | status [name] | result <name> | stop <name> | run <command...> | start <name> [command...]
 # Runs non-urgent work on a second Mac reachable over SSH (for example a reverse tunnel), one job at a time. Config:
 # one line of ssh arguments (default $O/remote.conf, or OMEGA_REMOTE_CONF), e.g. "-p 2222 user@127.0.0.1"; missing or
 # empty = unconfigured. Commands run in the remote home; every remote script is one `bash -c <quoted>` argument.
@@ -9,6 +9,9 @@
 #   ignored when .omega is a symlink, .omega/.git exists or the file is tracked by git). jobs: names found there.
 # A start job stays `running` (and keeps the remote busy) until every process left in its group has ended.
 # status [name]: `<name> running|exit=N|dead` per job. result <name>: `exit=N` plus the last 30 log lines, exits N.
+# Busy also means load above OMEGA_REMOTE_MAX_LOAD (default 1.5) per CPU; an unreadable load is not overloaded.
+# stop <name>: TERM then KILL to the job's whole process group, writes exit=143, keeps the log; never waits for the busy
+#   check or the local lock; unknown or ended job: says so, exit 0.
 # tools: gate file (OMEGA_REMOTE_TOOLS or $O/remote.tools, lines name=on|off; names dotnet godot xcodebuild drawthings
 #   qwen; everything allowed except qwen unless qwen=on). run/start refuse a command naming an off tool.
 # Exit codes: 69 closed or unconfigured, 75 busy (or job still running for result), 77 tool off, 2 bad usage. A remote
@@ -25,7 +28,7 @@ args=()
 line=
 [ -r "$conf" ] && IFS= read -r line < "$conf"  # no trailing newline makes read fail but still fills line
 [ -z "${line%$'\r'}" ] || read -r -a args <<< "${line%$'\r'}"
-usage() { echo "usage: remote.sh probe | tools | jobs | status [name] | result <name> | run <command...> | start <name> [command...]" >&2; exit 2; }
+usage() { echo "usage: remote.sh probe | tools | jobs | status [name] | result <name> | stop <name> | run <command...> | start <name> [command...]" >&2; exit 2; }
 ssh_() { ssh -o BatchMode=yes -o ConnectTimeout="${OMEGA_REMOTE_CONNECT:-8}" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$@"; }
 q() { printf "'"; printf %s "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
 valid_name() { local LC_ALL=C; case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; }
@@ -74,6 +77,28 @@ elif [ -e "$d/$N.pid" ]; then
 else echo unknown; fi
 exit 0
 EOF
+IFS= read -r -d '' STOP <<'EOF'
+d="$HOME/omega-remote/jobs"
+if [ ! -e "$d/$N.pid" ] && [ ! -e "$d/$N.exit" ]; then echo unknown; exit 0; fi
+if [ -e "$d/$N.exit" ] || ! alive "$d/$N"; then echo ended; exit 0; fi
+p=$(cat "$d/$N.pid" 2>/dev/null)
+g=$(/bin/ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+mine=$(/bin/ps -o pgid= -p $$ | tr -d ' ')
+case "$g" in ''|*[!0-9]*|0|1) echo nogroup; exit 0;; esac
+[ "$g" != "$mine" ] || { echo nogroup; exit 0; }
+# signal only the job itself: a reused pid does not carry the job path on its command line
+case "$(/bin/ps -ww -o command= -p "$p" 2>/dev/null) " in *" $d/$N "*) ;; *) echo ended; exit 0;; esac
+alive "$d/$N" || { echo ended; exit 0; }  # the job lock must still be held at the moment of the signal
+kill -TERM -- "-$g" 2>/dev/null
+for _ in 1 2 3 4 5 6 7 8; do /usr/bin/pgrep -g "$g" >/dev/null || break; sleep 0.5; done
+if /usr/bin/pgrep -g "$g" >/dev/null; then
+  kill -KILL -- "-$g" 2>/dev/null
+  for _ in 1 2 3 4 5 6; do /usr/bin/pgrep -g "$g" >/dev/null || break; sleep 0.5; done
+fi
+/usr/bin/pgrep -g "$g" >/dev/null && { echo survived; exit 0; }
+echo 143 > "$d/$N.exit.tmp" && /bin/mv "$d/$N.exit.tmp" "$d/$N.exit" && echo stopped || echo nowrite
+exit 0
+EOF
 
 # sets RB (0 free, 1 busy), RL (load), RN (cpus); returns 1 when closed
 RB=; RL=; RN=
@@ -84,8 +109,14 @@ remote_info() {
   # remote text reaches the session context: numbers only
   [[ $RL =~ ^[0-9]+([.,][0-9]+)?$ ]] || RL='?'
   [[ $RN =~ ^[0-9]+$ ]] || RN='?'
-  case "$RB" in 0|1) return 0;; esac
-  return 1
+  case "$RB" in 0|1) ;; *) return 1;; esac
+  # overloaded = load above OMEGA_REMOTE_MAX_LOAD (default 1.5) per CPU; an unreadable load is not overloaded
+  local max=${OMEGA_REMOTE_MAX_LOAD:-1.5}
+  [[ $max =~ ^[0-9]+([.,][0-9]+)?$ ]] || max=1.5
+  if [ "$RB" = 0 ] && [[ $RL != '?' && $RN =~ ^[0-9]+$ ]]; then
+    LC_ALL=C awk -v l="${RL/,/.}" -v n="$RN" -v m="${max/,/.}" 'BEGIN { exit !(l > m * n) }' && RB=1
+  fi
+  return 0
 }
 
 # prints on|off for tool $1
@@ -218,6 +249,20 @@ case "${1:-}" in
         exit "$n" ;;
       *) echo "[remote] unexpected answer" >&2; exit 1 ;;
     esac ;;
+  stop)
+    [ $# = 2 ] || usage
+    name=$2
+    valid_name "$name" || usage
+    need_conf
+    # no busy check and no local lock: stopping must work on an overloaded remote and while a run holds the lock
+    out=$(rsh "N=$(q "$name")"$'\n'"$ALIVE$STOP" 2>/dev/null) || { echo "[remote] closed" >&2; exit 69; }
+    case "$out" in
+      stopped) echo "[remote] stopped $name" ;;
+      ended) echo "[remote] $name already ended" ;;
+      unknown) echo "[remote] unknown job $name" ;;
+      *) echo "[remote] could not stop $name ($out)" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
   run|start)
     mode=$1; shift
     name=""

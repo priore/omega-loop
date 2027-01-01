@@ -2,6 +2,8 @@
 .DS_Store
 omega/projects.json
 omega/remote.conf
+omega/vm.conf
+omega/vm.remote.conf
 omega/remote.tools
 omega/remote.local.md
 omega/state/

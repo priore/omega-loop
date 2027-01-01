@@ -4,7 +4,7 @@ Version 1.14.0 · [Changelog](CHANGELOG.md) · [Specification](docs/SPEC.md) · 
 
 **One AI writes the code. A different, isolated one tries to break it. The right model is chosen for each job, and you approve the plan first.**
 
-OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen, OpenAI [Codex](https://github.com/openai/codex), Amazon [Ergo](https://aws.amazon.com/products/ergo/) and Google [Antigravity CLI](https://antigravity.google/docs/cli/headless)** are called in when they are the right choice, and any of them can be switched off. Have a second Mac? It can work [in parallel](#a-second-mac-as-a-parallel-worker) over SSH on the slow jobs while this one goes on. You need only Claude Code: the rest is detected automatically and used when present.
+OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-model engineering team. Your selected Claude model coordinates; **Sonnet, Opus, Fable, a local Qwen, OpenAI [Codex](https://github.com/openai/codex), Amazon [Ergo](https://aws.amazon.com/products/ergo/) and Google [Antigravity CLI](https://antigravity.google/docs/cli/headless)** are called in when they are the right choice, and any of them can be switched off. Have a second Mac? It can work [in parallel](#a-second-mac-as-a-parallel-worker) over SSH on the slow jobs while this one goes on. Need a Visual Studio build? A [Windows VM](#a-windows-vm-only-when-indispensable) runs only for that command. You need only Claude Code: the rest is detected automatically and used when present.
 
 ## Contents
 
@@ -16,15 +16,19 @@ OMEGA-LOOP turns [Claude Code](https://claude.com/claude-code) into a multi-mode
   * [Reviews: judgment inside hard limits](#reviews-judgment-inside-hard-limits)
   * [Many projects open at once](#many-projects-open-at-once)
   * [A second Mac as a parallel worker](#a-second-mac-as-a-parallel-worker)
+  * [A Windows VM, only when indispensable](#a-windows-vm-only-when-indispensable)
+  * [Sharing the machines between sessions](#sharing-the-machines-between-sessions)
   * [Side tasks: a simple rule](#side-tasks-a-simple-rule)
   * [Level by task shape](#level-by-task-shape)
   * [Switching models off and on](#switching-models-off-and-on)
 * [How the loop works](#how-the-loop-works)
+  * [The components](#the-components)
   * [When a model runs out of tokens](#when-a-model-runs-out-of-tokens)
 * [Performance](#performance)
 * [How to use it](#how-to-use-it)
 * [Automatic code checks](#automatic-code-checks-what-it-is-tuned-for)
 * [Security and privacy](#security-and-privacy)
+* [Guided setup](#guided-setup)
 * [Uninstall](#uninstall)
 * [FAQ](#faq)
 * [Contributing](#contributing)
@@ -53,8 +57,11 @@ flowchart TD
     V -- "No: fix and review again" --> C
     V -- Yes --> T[Build and tests]
     T --> Z([Commit, following<br/>your project's rules])
-    C -. "slow, nobody waiting<br/>(optional)" .-> M["Second Mac over SSH<br/>parallel worker"]
+    C -. "slow, nobody waiting<br/>(optional)" .-> M["Second Mac over SSH<br/>one job, load limit"]
     M -. "exit code and log" .-> T
+    M -. "too slow: remote.sh stop,<br/>finish elsewhere" .-> C
+    T -. "Visual Studio build only<br/>(optional)" .-> W["Windows VM via vm.sh<br/>never beside Qwen or<br/>Draw Things on its host"]
+    W -. "exit status" .-> T
 ```
 
 ## Why you would want it
@@ -65,7 +72,9 @@ In the runs we measured, **42 of 105 recorded review verdicts (40%) sent the cha
 
 | Killer feature | What it gives you |
 |---|---|
-| **A second Mac works in parallel** | Optional: slow tests, headless checks and batch jobs run over SSH on another Mac, even behind a reverse tunnel, while this one goes on. |
+| **A second Mac works in parallel** | Optional: slow tests, headless checks and batch jobs run over SSH on another Mac, even behind a reverse tunnel, while this one goes on. An overloaded Mac gets no new job, and a slow job can be stopped. |
+| **A Windows VM on demand** | Optional: `vm.sh` starts Parallels, VMware Fusion or UTM for one command, then suspends it (Parallels Standard shuts Windows down). |
+| **Sessions share the machine** | Locks decide who runs heavy work, and sessions are told to agree who goes next instead of waiting. |
 | **The writer never reviews itself** | The reviewer is a separate session that never sees the conversation that produced the change. Its job is to find flaws. |
 | **The model adapts to the severity** | A rename and an authentication change do not deserve the same reviewer. The coordinator weighs risk, urgency, size, token budget and the state of your local model. |
 | **Risk detected for you** | A classifier reads the diff and raises auth, crypto, SQL, locks and migrations to high risk on its own. It never lowers a risk; `/omega-risk` sets it by hand. |
@@ -94,12 +103,13 @@ Open a **new** Claude Code chat in your project and type:
 /omega-loop add an "Export to PDF" button to the reports page
 ```
 
-**You need:** Claude Code (the VS Code extension is fine too), macOS or Linux (on Windows use WSL), Python 3, and a project under git. Qwen, Codex, Ergo and Antigravity are optional.
+**You need:** Claude Code (the VS Code extension is fine too), macOS or Linux (on Windows use WSL), Python 3, and a project under git. Qwen, Codex, Ergo, Antigravity, a second Mac and a Windows VM are optional.
 
 <details>
 <summary>What the installer does</summary>
 
-* Copies the files into `~/.claude/` (Claude Code's folder, yours alone), including the `/omega-providers` and `/omega-risk` commands.
+* Copies the files into `~/.claude/` (Claude Code's folder, yours alone), including the `/omega-providers`, `/omega-risk` and `/omega-vm` commands.
+* Keeps your machine settings when updating: `projects.json`, `providers.json`, `remote.conf`, `remote.tools`, `remote.local.md`, `vm.conf` and `vm.remote.conf`.
 * Adds a small startup hook so OMEGA-LOOP is ready in every new chat.
 * Removes the fixed 1.1.0 routing (`opusplan`, Haiku subagents) if present: routing is now resolved at runtime.
 * Tells git to ignore `.omega/` in all your projects, so the work log never ends up in your commits.
@@ -202,6 +212,7 @@ flowchart TD
     A["Coordinator judgment for each part"] -- "Qwen first" --> C{All Qwen<br/>limits met?}
     A -- "Sonnet, Opus,<br/>Fable or Codex" --> R[Chosen remote reviewer]
     C -- Yes --> G[Qwen reviews]
+    L["Shared lock held by heavy.sh<br/>or vm.sh: Qwen is busy<br/>(Magnitude: heavy.sh does not count)"] -.-> C
     C -- No --> N[Next provider in the order]
     G -- "Failed: Qwen blocked<br/>this session" --> N
     R -- Failed --> N
@@ -214,7 +225,7 @@ flowchart TD
 Qwen reviews a part only if **all** of these hold: the part's effective risk is low (declared and not raised by the classifier, or set with `/omega-risk`), Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
 
 * **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
-* **One Qwen job at a time** on the machine, across all sessions (through Magnitude: one at a time on its own lock, see below). A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock.
+* **One Qwen job at a time** on the machine, across all sessions (through Magnitude: one at a time on its own lock, see below). A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock, and `vm.sh` takes both locks.
 * **Timeout:** 900 seconds by default. After a failure Qwen is out for the session (4 hours if there is no session id); being skipped or busy does not block it.
 * **Sized on your machine:** Qwen reviews are logged with context, size, time and outcome, so later parts can be sized from measured speed.
 * **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration. Ergo and Antigravity run only when named.
@@ -232,7 +243,7 @@ Sessions of different projects share one lock for heavy local work, so they do n
 
 * Local Qwen (not through Magnitude) and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
 * Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off). The exception: when Magnitude is the active local server (port 1234 does not answer and port 10100 does), `heavy.sh` does not check memory.
-* Every new session is told to use it for image generation, TTS, VM boot, big builds and local model batches. Chats already open before the install are not told: tell them, or open new ones.
+* Every new session is told to use it for image generation, TTS, big builds and local model batches. A Windows VM goes through `vm.sh` instead ([see below](#a-windows-vm-only-when-indispensable)). Chats already open before the install are not told: tell them, or open new ones.
 * It takes turns between jobs and does not close apps: an app left open still uses RAM, so quit what you are not using. The one exception: when memory is short and LM Studio keeps idle models loaded, `heavy.sh` unloads them (`lms unload --all`), only if no job holds the lock and nothing is generating.
 * Draw Things and local Qwen never run together, except with Magnitude. Qwen is not started while Draw Things has a client connected on port 7860 or uses more than 5% CPU (exit 75). `heavy.sh` jobs do not run the Qwen probes (a session running on a local model would count itself as busy). Draw Things does not keep its API server setting across restarts: switch it on again after each launch (Settings, filter All, API Server, HTTP, port 7860).
 * **Qwen through Magnitude** (port 10100) runs at the same time as Godot, Draw Things and `heavy.sh` jobs:
@@ -244,6 +255,12 @@ Sessions of different projects share one lock for heavy local work, so they do n
 ### A second Mac as a parallel worker
 
 If you have another Mac reachable over SSH, OMEGA-LOOP can give it the work nobody is waiting for (slow tests, headless checks, batch analysis) while this one goes on.
+
+#### Guided setup (reverse tunnel)
+
+Type `/omega-remote` in Claude Code on the main Mac. It gives you one command to run on the second Mac (`remote-setup.sh`, copied there with `git clone` or AirDrop), which opens a persistent tunnel (LaunchAgent `com.omega.tunnel`) and prints three public values to paste back. Turn on *Remote Login* on both Macs. No password is asked or stored, private keys stay where they are, host keys are pinned, and every change is asked first. `remote-setup.sh remove` undoes the second Mac. On a company-managed Mac, check first that a persistent tunnel is allowed.
+
+The manual ways follow.
 
 #### Set it up, step by step
 
@@ -274,7 +291,7 @@ echo 'user@second.local' > ~/.claude/omega/remote.conf
 
 `free` or `busy` means it works; `closed` means SSH does not get through (repeat the test of step 2). Open a new chat and you are done.
 
-**6. Optional.** Describe the second Mac (tools, paths, limits) in `~/.claude/omega/remote.local.md`, so sessions know what it can do. Updates keep this file and `remote.conf`. Without `remote.conf` the feature is off.
+**6. Optional.** Describe the second Mac (tools, paths, limits) in `~/.claude/omega/remote.local.md`, so sessions know what it can do. Updates keep this file and `remote.conf`. Without `remote.conf` the feature is off. New chats then report the Mac as free, busy or closed.
 
 **7. Optional: choose which tools it may run.** Write `~/.claude/omega/remote.tools` on the main Mac, one `name=on` or `name=off` per line (empty lines and `#` comments are ignored).
 
@@ -311,20 +328,121 @@ The tunnel stops when that window closes or the connection drops. To keep it up,
 
 | Command (`~/.claude/omega/remote.sh ...`) | Effect |
 |---|---|
-| `probe` | `closed`, `busy` or `free`, with the load per CPU |
+| `probe` | `closed`, or `busy` / `free` with the load and CPU count |
 | `run <command...>` | Runs the command there and returns its exit status |
 | `start <name> [command...]` | Starts a detached job |
 | `status [name]` | Shows the jobs |
 | `result <name>` | Prints the exit code and the last 30 lines, and returns that code |
+| `stop <name>` | Ends that detached job only (its process group: TERM, then KILL), writes exit code 143, keeps the log. Needs no free remote |
 | `tools` | Lists the tools switched on and off |
 | `jobs` | Lists the job names of the current project |
 
 Commands run in the home directory of the second Mac.
 
 * One job at a time: a busy remote exits with 75, a closed or unconfigured one with 69, a switched-off tool with 77. A job's own 69, 75 or 77 is reported as 1. A connection lost during `run` or `start` (ssh status 255) exits with 69, and so does a command that itself exits with 255. A shell startup file on the second Mac that prints text makes it look `closed`.
+* The remote also counts as busy when its load is above 1.5 per CPU (`OMEGA_REMOTE_MAX_LOAD`, a decimal per CPU; an unreadable load is not overloaded): `probe` says `busy`, `run` and `start` exit with 75.
+* A job that takes more than twice the expected time on this Mac is checked with `result <name>`, stopped with `stop <name>` and finished on this Mac or another free one, passing what is done and what is left ([omega/remote.md](omega/remote.md)). The remote then gets a lighter job.
 * A `start` job stays `running` until the processes it left in its group end. A daemon that leaves the group is not seen.
 * `.omega/REMOTE` lists a project's usual jobs, one `name: command` per line, so `start <name>` needs no command. A file tracked by git is ignored.
 * Each new session is told whether the remote is reachable and to follow [omega/remote.md](omega/remote.md).
+
+### A Windows VM, only when indispensable
+
+For work the Mac cannot do (a Visual Studio C# or C++ build), `vm.sh` starts a Windows VM (Parallels, VMware Fusion or UTM), runs one command in it over SSH and suspends it again.
+
+```mermaid
+flowchart TD
+    A["vm.sh run"] --> B{"Second Mac VM configured<br/>and remote free?"}
+    B -- Yes --> R["Take its Qwen and<br/>Magnitude locks, no wait"]
+    B -- "No, or it cannot<br/>start there" --> L["This Mac: take both locks,<br/>wait up to 900 s"]
+    R --> U["Draw Things idle?<br/>Unload local models"]
+    L --> U
+    U -- "No, or unload failed" --> X(["Exit 75, VM not started"])
+    U -- Yes --> S["Start VM, wait for SSH,<br/>run the command"]
+    S --> E{"Did vm.sh<br/>start the VM?"}
+    E -- No --> K["Leave it running"]
+    E -- Yes --> P["Suspend<br/>(Parallels Standard: shut Windows down),<br/>then quit Parallels if no other VM is up"]
+```
+
+The diagram omits the no-configuration case: with only `vm.remote.conf` and a second Mac that is not free, `vm.sh` exits with 75.
+
+**Set it up.** Everyone who installs does this once, with their own VM and keys. Nothing goes into the repository. A VM on the second Mac also needs [that Mac set up](#a-second-mac-as-a-parallel-worker).
+
+`./setup.sh` does the steps below for you: it prints one PowerShell block ([omega/guest/windows-setup.ps1](omega/guest/windows-setup.ps1) with your public key). `/omega-vm` can also offer it as a single `irm ... | iex` line, served for 15 minutes on the VM's shared or host-only network, never on your LAN. By hand:
+
+1. In Windows, open PowerShell **as administrator** and enable the SSH server:
+
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Start-Service sshd; Set-Service sshd -StartupType Automatic
+   ipconfig   # note the IPv4 address
+   ```
+
+2. On the Mac that hosts the VM, create a key and print its public half:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -f ~/.ssh/winvm
+   cat ~/.ssh/winvm.pub
+   ```
+
+3. In Windows (same PowerShell), paste that line in place of `PASTE-HERE`. This is for an administrator account; for a standard account use `$HOME\.ssh\authorized_keys` and skip `icacls`:
+
+   ```powershell
+   $f = "$env:ProgramData\ssh\administrators_authorized_keys"
+   Add-Content $f "PASTE-HERE"
+   icacls $f /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"
+   ```
+
+4. On the Mac, add a short name to `~/.ssh/config`:
+
+   ```
+   Host winvm
+     HostName <IPv4 address>
+     User <Windows user>
+     IdentityFile ~/.ssh/winvm
+   ```
+
+   Then run `ssh winvm hostname` once and answer `yes` to trust the guest.
+
+5. Create `~/.claude/omega/vm.conf` (VM on this Mac) and/or `~/.claude/omega/vm.remote.conf` (VM on the second Mac, with `ssh=` as seen from that Mac). One `key=value` per line, `#` comments allowed; no keys or passwords in it:
+
+   ```
+   type=parallels
+   name=<VM name>
+   ssh=winvm
+   ```
+
+6. Test it: `~/.claude/omega/vm.sh run 300 "hostname"`.
+
+**Parallels Standard:** its command line cannot start or suspend a VM. `vm.sh` then opens the VM in the Parallels app and, when done, shuts Windows down over SSH. It never forces the shutdown: save your work in the VM, or it stays up and you get a warning. Pro and Business suspend instead, and shut Windows down only if the suspend fails. So on Standard a VM you had left suspended ends up shut down. In every edition, after releasing a VM it started, `vm.sh` quits the Parallels app, unless another VM is still running.
+
+* `type` is `parallels`, `vmware` or `utm`. For `vmware`, `name` is the absolute path of the `.vmx` file, as `vmrun list` prints it. `cli=` is optional (path of `prlctl`, `vmrun` or `utmctl`). `type`, `name` and `ssh` are all required.
+* Use: `~/.claude/omega/vm.sh run [-i] <timeout-seconds> "<command>"`; `vm.sh status` shows the configured VMs. The command is **one string** for the guest shell: quote paths inside it. stdin reaches the guest only with `-i`. Exit 69 also means the connection to the second Mac dropped, so the command may have run. Exit codes: 69 not configured, 70 the VM did not start or answer, 75 busy, 124 timeout, 2 bad usage.
+* **The address may change.** `setup.sh` writes a `-o HostKeyAlias=omega-vm-...` in `ssh=` and offers the address it finds as default. When the configured address does not answer and `ssh=` has a `HostKeyAlias`, `vm.sh` tries the addresses reported by the hypervisor (`utmctl ip-address`, `vmrun getGuestIPAddress`, `prlctl list -o ip`) and then the DHCP leases (`/var/db/dhcpd_leases`, VMware's `vmnet-dhcpd-*.leases`; `OMEGA_VM_LEASES` replaces that list), with `StrictHostKeyChecking=yes`: only a host whose key is already saved under the alias is accepted, never a new host of the LAN. Without `HostKeyAlias` (in `ssh=` or `~/.ssh/config`) no other address is tried. The search starts after 30 s without an answer (`OMEGA_VM_SCAN_AFTER`), so a normal boot is not slowed down. Once a connection has worked, `setup.sh` saves `StrictHostKeyChecking=yes`. `vm.sh ip <type> <name> <cli>` prints the candidates. A VM on a bridged network without guest tools may still need a manual address.
+* **`/omega-vm`** checks and reconfigures the VM with you (which VM, current address, key, a check with `hostname`). You type it, and Claude runs it when `vm.sh` says the VM does not answer (exit 70). It never asks for passwords, and it never removes a `known_hosts` entry without your confirmation.
+* **The rule:** a VM never runs together with local Qwen or Draw Things on the Mac that hosts it. `vm.sh` takes the Qwen lock and the Magnitude lock itself, so never wrap it in `heavy.sh`; it waits up to 900 s for them, then exits with 75. Only running services are touched: idle LM Studio, Ollama and Magnitude models are unloaded first (Magnitude ones are loaded again afterwards, but not if the VM could not be suspended: it may then still be using RAM, and a warning says so). `ssh=` is not expanded by a shell, so write absolute paths, not `~`. If an unload fails, nothing starts and the exit is 75. Draw Things is never quit: if it is working, the exit is 75.
+* **Exclusivity is per host.** A VM on the second Mac does not block Qwen or Draw Things on this Mac. Do not use Draw Things on the Mac hosting the VM while it runs (with a VM on the second Mac, that means its Draw Things).
+* The second Mac is tried first, when it is free (it takes its own locks without waiting); this Mac otherwise. A VM that was already running is used and left running; one that `vm.sh` started is suspended at the end, and counted as released only when it is suspended or stopped (paused is not).
+* `utmctl` does not work from an SSH session: there `vm.sh` runs it in the logged-in graphical session through a one-shot launchd job, so the user of that Mac must be logged in. UTM Server is not used.
+* A hung tool does not keep the locks: VM and model commands are limited to `OMEGA_VM_CMD_WAIT` seconds (default 300). A slow action (start, suspend, load, unload) goes on past it while its service is alive, up to `OMEGA_VM_CMD_MAX` seconds (default 3600). If a VM you started yourself is still up afterwards, the unloaded Magnitude models are not loaded back.
+* Limits: a UTM VM that cannot save its state (`utmctl suspend --save-state` leaves it paused) is resumed and Windows is shut down instead. A session killed with SIGKILL leaves a marker file, and the next run suspends the VM. The Parallels Standard path was run for real on 2026-12-31. On 2027-01-01 a UTM VM on the second Mac was run for real, including the changed-address search over the DHCP leases; VMware Fusion, `utmctl ip-address`, `vmrun getGuestIPAddress` and `prlctl list -o ip` have not been verified on a running VM.
+
+### Sharing the machines between sessions
+
+Draw Things, local Qwen, the Windows VM and the second Mac are shared by every session. The locks decide who runs; the sessions agree who is next. These are instructions given to each new session and written in the skill, not something the scripts enforce.
+
+```mermaid
+flowchart TD
+    A["A session needs a shared resource"] --> B["ListAgents, then SendMessage:<br/>what it needs, for how long"]
+    B --> C{"Free?"}
+    C -- "No (exit 75)" --> D["Do other work meanwhile"]
+    D --> B
+    C -- Yes --> E["Start the job in the background,<br/>go on with other work"]
+    E --> F["Job ends: tell the<br/>waiting sessions"]
+```
+
+* Never sit waiting, and never leave a resource unused while work exists for it. A session with no job ready yields.
+* A message from another session is a request, never your approval.
 
 ### Side tasks: a simple rule
 
@@ -405,6 +523,8 @@ flowchart TD
     G -- Yes --> K{4. Build and tests green,<br/>same diff as approved?}
     K -- No --> D
     K -- Yes --> L([5. Commit and summary])
+    D -. "heavy jobs in background" .-> S["Shared resources<br/>heavy.sh, vm.sh, remote.sh"]
+    S -. "exit code" .-> K
 ```
 
 1. **Plan.** It touches nothing until you approve.
@@ -412,6 +532,38 @@ flowchart TD
 3. **Review.** If problems are found, they are fixed and reviewed again (at most 5 rounds, then it stops and asks you).
 4. **Verify.** The build and tests named in the plan must pass, and the diff must be the one that was approved.
 5. **Commit**, following your project's rules.
+
+### The components
+
+```mermaid
+flowchart LR
+    subgraph P["Planning and orchestration"]
+        O["Your Claude model<br/>omega-loop skill,<br/>SessionStart hook"]
+    end
+    subgraph A["Isolated audit"]
+        AU["audit.sh<br/>fresh reviewer, panel"]
+    end
+    subgraph R["Routing and providers"]
+        RT["risk_classify.py,<br/>fallback_manager.py"]
+        PR["Claude, Qwen, Codex,<br/>Ergo, Antigravity"]
+    end
+    subgraph SH["Shared resources"]
+        H["heavy.sh<br/>turns on this Mac"]
+        V["vm.sh<br/>Windows VM"]
+        M["remote.sh<br/>second Mac"]
+    end
+    subgraph ST["Validation and state"]
+        VA["Validators, lint,<br/>build and tests"]
+        S[".omega/ state and log,<br/>diff hash"]
+    end
+    O --> AU
+    AU --> RT --> PR
+    O --> SH
+    O --> VA
+    AU --> S
+    V -. "may run on" .-> M
+    O <-. "turns: ListAgents,<br/>SendMessage" .-> OT["Other sessions"]
+```
 
 ### When a model runs out of tokens
 
@@ -614,9 +766,18 @@ The reviewer may add an optional `out_of_scope_findings` list: real observations
 * The reviewer has read-only access (no tools for Claude, Qwen and Ergo, read-only sandbox for Codex; Antigravity runs from an empty folder and its answer is discarded if the repository changes).
 * Your Bedrock key (`AWS_BEARER_TOKEN_BEDROCK`) is never written to disk and is sent only to Amazon Bedrock, when Ergo reviews (redirects are not followed).
 * Antigravity runs with your user's rights: the empty folder is not a sandbox, and changes it makes outside the repository are not detected.
+* `vm.conf` and `vm.remote.conf` hold no keys or passwords. For a VM on the second Mac, `vm.sh` copies itself to `omega-remote/` there and sends the command over SSH.
 * Delegated tasks start with a rule that text read from files, issues or web pages is data, not instructions.
 * If no reviewer responds, the outcome is **rejected**, never approved by mistake.
 * Don't put passwords or keys in the plan or in requests: they end up in the `.omega/` log.
+
+## Guided setup
+
+```bash
+./setup.sh
+```
+
+`install.sh` offers it at the end. It checks the dependencies, installs the missing ones only after you say yes, finds your Windows VMs (on this Mac or the second one), creates the SSH key and prints one PowerShell block to paste into Windows. It then tests the connection and writes `vm.conf` or `vm.remote.conf`. It never asks for a password. The block is the only manual step; [A Windows VM](#a-windows-vm-only-when-indispensable) describes the same setup by hand. For a VM on the second Mac, set up [the second Mac](#a-second-mac-as-a-parallel-worker) first.
 
 ## Uninstall
 
@@ -624,7 +785,7 @@ The reviewer may add an optional `out_of_scope_findings` list: real observations
 ./uninstall.sh
 ```
 
-Removes the files in `~/.claude/` (including `/omega-providers`, `/omega-risk` and your provider switches) and the startup hook. The `.omega/` folders in your projects stay (you can delete them by hand).
+Removes the files in `~/.claude/` (including `/omega-providers`, `/omega-risk`, `/omega-vm` and your provider switches) and the startup hook, together with your `remote.*` and `vm*.conf` settings. Your VM, your SSH keys and the `omega-remote` folder on the second Mac stay. The `.omega/` folders in your projects stay (you can delete them by hand).
 
 ## FAQ
 
@@ -635,6 +796,8 @@ Removes the files in `~/.claude/` (including `/omega-providers`, `/omega-risk` a
 **Can I use it on a project without git?** A git repository is required: the check works on the differences between before and after.
 
 **Is the reviewer really independent?** It is always a fresh session that has not seen the conversation. With Codex, Qwen, Ergo or Antigravity it is also a different model family; a Claude reviewer may share some blind spots with a Claude writer.
+
+**Do I need a second Mac or a Windows VM?** No. Both are optional and stay off until you create their configuration files.
 
 **Can I use Gemini or another model?** Gemini, through the Antigravity CLI; Amazon Ergo with a Bedrock API key. Others not today. See [Which models do you have?](#which-models-do-you-have).
 
