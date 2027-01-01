@@ -4,6 +4,8 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [1.15.0] - 2027-01-01
+
 ### Added
 
 - **From 48 GiB of installed RAM, heavy jobs run together.** Under 48 GiB nothing changes.
@@ -392,7 +394,8 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 - First public release (2026-10-29): installer and uninstaller, `/omega-loop` skill, session start hook, isolated adversarial audit with Codex and Claude failover, Codex takeover script, per-language validators, documentation.
 - English documentation and scripts, `VERSION` file.
 
-[Unreleased]: https://github.com/priore/omega-loop/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/priore/omega-loop/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/priore/omega-loop/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/priore/omega-loop/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/priore/omega-loop/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/priore/omega-loop/compare/v1.11.0...v1.12.0
