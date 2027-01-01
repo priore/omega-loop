@@ -60,7 +60,7 @@ flowchart TD
     C -. "slow, nobody waiting<br/>(optional)" .-> M["Second Mac over SSH<br/>one job, load limit"]
     M -. "exit code and log" .-> T
     M -. "too slow: remote.sh stop,<br/>finish elsewhere" .-> C
-    T -. "Visual Studio build only<br/>(optional)" .-> W["Windows VM via vm.sh<br/>never beside Qwen or<br/>Draw Things on its host"]
+    T -. "Visual Studio build only<br/>(optional)" .-> W["Windows VM via vm.sh<br/>beside Qwen or Draw Things<br/>only if RAM allows"]
     W -. "exit status" .-> T
 ```
 
@@ -225,7 +225,7 @@ flowchart TD
 Qwen reviews a part only if **all** of these hold: the part's effective risk is low (declared and not raised by the classifier, or set with `/omega-risk`), Qwen is not blocked in this session, its loaded context is known, the prompt is within budget, and Qwen is free.
 
 * **Budget:** one third of the context actually loaded, at about 3.5 bytes per token. A 78,336-token context gives 91,392 bytes for the whole prompt. An unknown context means Qwen is skipped.
-* **One Qwen job at a time** on the machine, across all sessions (through Magnitude: one at a time on its own lock, see below). A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock, and `vm.sh` takes both locks.
+* **One Qwen job at a time** on the machine, across all sessions (through Magnitude: one at a time on its own lock, see below). A busy Qwen is skipped, not queued. Heavy jobs run through `heavy.sh` use the same lock, and `vm.sh` takes both locks. From 48 GiB of RAM, jobs that fit in memory [run together](#from-48-gib-of-ram-jobs-run-together).
 * **Timeout:** 900 seconds by default. After a failure Qwen is out for the session (4 hours if there is no session id); being skipped or busy does not block it.
 * **Sized on your machine:** Qwen reviews are logged with context, size, time and outcome, so later parts can be sized from measured speed.
 * **Default order** when none is chosen: `codex qwen claude` with Codex, otherwise `qwen claude codex`. Qwen still needs the low-risk declaration. Ergo and Antigravity run only when named.
@@ -241,16 +241,36 @@ Sessions of different projects share one lock for heavy local work, so they do n
 
     ~/.claude/omega/heavy.sh <timeout-seconds> <command...>
 
-* Local Qwen (not through Magnitude) and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
+* Under 48 GiB of installed RAM ([see below](#from-48-gib-of-ram-jobs-run-together) for larger Macs), local Qwen (not through Magnitude) and every command run this way take turns. Reviews and side tasks never wait: they go remote. `heavy.sh` waits up to `OMEGA_HEAVY_WAIT` seconds (default 900), then exits with 75.
 * Nothing starts while memory is short: macOS pressure above normal, or less than `OMEGA_MIN_FREE_PCT` percent free (default 10, 0 turns the check off). The exception: when Magnitude is the active local server (port 1234 does not answer and port 10100 does), `heavy.sh` does not check memory.
 * Every new session is told to use it for image generation, TTS, big builds and local model batches. A Windows VM goes through `vm.sh` instead ([see below](#a-windows-vm-only-when-indispensable)). Chats already open before the install are not told: tell them, or open new ones.
 * It takes turns between jobs and does not close apps: an app left open still uses RAM, so quit what you are not using. The one exception: when memory is short and LM Studio keeps idle models loaded, `heavy.sh` unloads them (`lms unload --all`), only if no job holds the lock and nothing is generating.
-* Draw Things and local Qwen never run together, except with Magnitude. Qwen is not started while Draw Things has a client connected on port 7860 or uses more than 5% CPU (exit 75). `heavy.sh` jobs do not run the Qwen probes (a session running on a local model would count itself as busy). Draw Things does not keep its API server setting across restarts: switch it on again after each launch (Settings, filter All, API Server, HTTP, port 7860).
+* Draw Things and local Qwen do not run together, except with Magnitude or when both fit from 48 GiB. Qwen is not started while Draw Things has a client connected on port 7860 or uses more than 5% CPU (exit 75). `heavy.sh` jobs do not run the Qwen probes (a session running on a local model would count itself as busy). Draw Things does not keep its API server setting across restarts: switch it on again after each launch (Settings, filter All, API Server, HTTP, port 7860).
 * **Qwen through Magnitude** (port 10100) runs at the same time as Godot, Draw Things and `heavy.sh` jobs:
   * omega does not check memory or Draw Things for it: Magnitude rechecks available memory before each load and shuts a model down when free memory gets dangerously low ([Magnitude](https://github.com/magnitudedev/magnitude), [inference docs](https://docs.magnitude.dev/inference)).
   * Still one Qwen job at a time: Magnitude jobs use their own lock, separate from the one `heavy.sh` uses.
   * Limit: `heavy.sh` jobs skip the memory check only while Magnitude is the active local server. If LM Studio answers on port 1234, or no server answers, they wait while macOS memory is short, as before.
 * Limits: only commands run through it are coordinated; waiters have no queue order; processes left in the command's process group are killed when it ends, while one that detaches (a daemon, a VM helper) keeps the lock until it exits, so do not wrap commands that leave one running; other apps using LM Studio or Ollama directly are not seen; a command's own exit code 124 or 130 looks like a timeout or an interruption, and its own 75 or 90 is reported as 1.
+
+#### From 48 GiB of RAM, jobs run together
+
+Each Mac reads its own installed RAM (`sysctl -n hw.memsize`). From 48 GiB, jobs of different kinds run at the same time while the sum of their weights fits the budget: installed RAM minus a reserve of max(8 GiB, RAM/4), so 36 GiB on a 48 GiB Mac and 48 GiB on a 64 GiB one.
+
+* **Saying what a job is:** `OMEGA_NEEDS=dt|dotnet|godot ~/.claude/omega/heavy.sh <timeout> <command...>`. Qwen clients (reviews and side tasks) are always of kind `qwen`. Two jobs of the same kind still take turns. A job without a kind runs alone, as on a smaller Mac.
+* **Weights** (what is already loaded counts too, even if idle):
+
+  | Job | Weight | Basis |
+  |-----|--------|-------|
+  | Qwen | Magnitude's estimate, else the largest Qwen GGUF in `~/.lmstudio/models` x1.3 | the x1.3 is a guess |
+  | Draw Things | files of the current model x1.2 | guess |
+  | Windows VM | configured RAM + 1 GiB | the +1 GiB is a guess |
+  | dotnet, godot | 4 GiB each | guess |
+
+  The reserve is a guess too. None of this has been measured on a Mac with 48 GiB or more, including how much jobs slow each other down on the GPU.
+* **When a weight is unknown, or the sum does not fit,** the job runs alone. For example: Draw Things is not running or uses a built-in model other than Flux klein 4B, or an Ollama client has no model loaded.
+* **Lock files** in `~/.claude/omega/state` (never delete them): `qwen.lock` is shared by jobs that run together and exclusive otherwise; `qwen.kind.<kind>.lock` holds the weight of the running job of that kind; `qwen.mem.lock` admits one job at a time; `qwen.wait` is touched by a job waiting to run alone, and new shared jobs yield to it for 20 s after the last touch.
+* **Windows VM:** when the VM fits, `vm.sh` keeps local models loaded, does not refuse because Draw Things is working, and lets fitting jobs run beside the VM. For a VM on the second Mac it copies `mem.sh` there; if the copy fails it removes the old one, and the VM runs alone.
+* **Limits:** in shared mode `dotnet` jobs get `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, but other build daemons can outlive a job and keep its lock; a Magnitude server started after a job was admitted is not budgeted.
 
 ### A second Mac as a parallel worker
 
@@ -353,9 +373,9 @@ For work the Mac cannot do (a Visual Studio C# or C++ build), `vm.sh` starts a W
 ```mermaid
 flowchart TD
     A["vm.sh run"] --> B{"Second Mac VM configured<br/>and remote free?"}
-    B -- Yes --> R["Take its Qwen and<br/>Magnitude locks, no wait"]
-    B -- "No, or it cannot<br/>start there" --> L["This Mac: take both locks,<br/>wait up to 900 s"]
-    R --> U["Draw Things idle?<br/>Unload local models"]
+    B -- Yes --> R["Take its locks<br/>(shared if it fits), no wait"]
+    B -- "No, or it cannot<br/>start there" --> L["This Mac: take the locks,<br/>wait up to 900 s"]
+    R --> U["Unless it fits from 48 GiB:<br/>Draw Things idle? Unload local models"]
     L --> U
     U -- "No, or unload failed" --> X(["Exit 75, VM not started"])
     U -- Yes --> S["Start VM, wait for SSH,<br/>run the command"]
@@ -420,8 +440,8 @@ The diagram omits the no-configuration case: with only `vm.remote.conf` and a se
 * Use: `~/.claude/omega/vm.sh run [-i] <timeout-seconds> "<command>"`; `vm.sh status` shows the configured VMs. The command is **one string** for the guest shell: quote paths inside it. stdin reaches the guest only with `-i`. Exit 69 also means the connection to the second Mac dropped, so the command may have run. Exit codes: 69 not configured, 70 the VM did not start or answer, 75 busy, 124 timeout, 2 bad usage.
 * **The address may change.** `setup.sh` writes a `-o HostKeyAlias=omega-vm-...` in `ssh=` and offers the address it finds as default. When the configured address does not answer and `ssh=` has a `HostKeyAlias`, `vm.sh` tries the addresses reported by the hypervisor (`utmctl ip-address`, `vmrun getGuestIPAddress`, `prlctl list -o ip`) and then the DHCP leases (`/var/db/dhcpd_leases`, VMware's `vmnet-dhcpd-*.leases`; `OMEGA_VM_LEASES` replaces that list: files separated by spaces, paths without spaces), with `StrictHostKeyChecking=yes`: only a host whose key is already saved under the alias is accepted, never a new host of the LAN. Without `HostKeyAlias` (in `ssh=` or `~/.ssh/config`) no other address is tried. The search starts after 30 s without an answer (`OMEGA_VM_SCAN_AFTER`), so a normal boot is not slowed down. Once a connection has worked, `setup.sh` saves `StrictHostKeyChecking=yes`. `vm.sh ip <type> <name> <cli>` prints the candidates. A VM on a bridged network without guest tools may still need a manual address.
 * **`/omega-vm`** checks and reconfigures the VM with you (which VM, current address, key, a check with `hostname`). You type it, and Claude runs it when `vm.sh` says the VM does not answer (exit 70). It never asks for passwords, and it never removes a `known_hosts` entry without your confirmation.
-* **The rule:** a VM never runs together with local Qwen or Draw Things on the Mac that hosts it. `vm.sh` takes the Qwen lock and the Magnitude lock itself, so never wrap it in `heavy.sh`; it waits up to 900 s for them, then exits with 75. Only running services are touched: idle LM Studio, Ollama and Magnitude models are unloaded first (Magnitude ones are loaded again afterwards, but not if the VM could not be suspended: it may then still be using RAM, and a warning says so). `ssh=` is not expanded by a shell and is split on spaces: write paths without spaces; `~` works only where `ssh` expands it itself, as after `-i`. If an unload fails, nothing starts and the exit is 75. Draw Things is never quit: if it is working, the exit is 75.
-* **Exclusivity is per host.** A VM on the second Mac does not block Qwen or Draw Things on this Mac. Do not use Draw Things on the Mac hosting the VM while it runs (with a VM on the second Mac, that means its Draw Things).
+* **The rule:** unless it [fits from 48 GiB](#from-48-gib-of-ram-jobs-run-together), a VM never runs together with local Qwen or Draw Things on the Mac that hosts it. `vm.sh` takes the Qwen lock and the Magnitude lock itself, so never wrap it in `heavy.sh`; it waits up to 900 s for them, then exits with 75. Only running services are touched: idle LM Studio, Ollama and Magnitude models are unloaded first (Magnitude ones are loaded again afterwards, but not if the VM could not be suspended: it may then still be using RAM, and a warning says so). `ssh=` is not expanded by a shell and is split on spaces: write paths without spaces; `~` works only where `ssh` expands it itself, as after `-i`. If an unload fails, nothing starts and the exit is 75. Draw Things is never quit: if it is working, the exit is 75.
+* **Exclusivity is per host.** A VM on the second Mac does not block Qwen or Draw Things on this Mac. Unless both fit from 48 GiB, do not use Draw Things on the Mac hosting the VM while it runs (with a VM on the second Mac, that means its Draw Things).
 * The second Mac is tried first, when it is free (it takes its own locks without waiting); this Mac otherwise. A VM that was already running is used and left running; one you paused is not touched (exit 75); one that `vm.sh` started is suspended at the end, and counted as released only when it is suspended or stopped (paused is not).
 * `utmctl` does not work from an SSH session: there `vm.sh` runs it in the logged-in graphical session through a one-shot launchd job, so the user of that Mac must be logged in. UTM Server is not used.
 * A hung tool does not keep the locks: VM and model commands are limited to `OMEGA_VM_CMD_WAIT` seconds (default 300). A slow action (start, suspend, load, unload) goes on past it while its service is alive, up to `OMEGA_VM_CMD_MAX` seconds (default 3600). If a VM you started yourself is still up afterwards, the unloaded Magnitude models are not loaded back.
@@ -766,7 +786,7 @@ The reviewer may add an optional `out_of_scope_findings` list: real observations
 * The reviewer has read-only access (no tools for Claude, Qwen and Ergo, read-only sandbox for Codex; Antigravity runs from an empty folder and its answer is discarded if the repository changes).
 * Your Bedrock key (`AWS_BEARER_TOKEN_BEDROCK`) is never written to disk and is sent only to Amazon Bedrock, when Ergo reviews (redirects are not followed).
 * Antigravity runs with your user's rights: the empty folder is not a sandbox, and changes it makes outside the repository are not detected.
-* `vm.conf` and `vm.remote.conf` hold no keys or passwords. For a VM on the second Mac, `vm.sh` copies itself to `omega-remote/` there and sends the command over SSH.
+* `vm.conf` and `vm.remote.conf` hold no keys or passwords. For a VM on the second Mac, `vm.sh` copies itself and `mem.sh` to `omega-remote/` there and sends the command over SSH.
 * Delegated tasks start with a rule that text read from files, issues or web pages is data, not instructions.
 * If no reviewer responds, the outcome is **rejected**, never approved by mistake.
 * Don't put passwords or keys in the plan or in requests: they end up in the `.omega/` log.

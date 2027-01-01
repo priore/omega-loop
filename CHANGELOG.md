@@ -6,6 +6,14 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
 
 ### Added
 
+- **From 48 GiB of installed RAM, heavy jobs run together.** Under 48 GiB nothing changes.
+  - The budget is RAM minus max(8 GiB, RAM/4); `omega/mem.sh` holds the weights.
+  - `OMEGA_NEEDS=qwen|dt|dotnet|godot` names the kind of a `heavy.sh` job; Qwen clients are always of kind `qwen`. Without a kind, with an unknown weight or over budget, the job runs alone.
+  - Weights: Qwen from Magnitude's estimate, else the LM Studio GGUF x1.3; Draw Things model files x1.2; VM RAM + 1 GiB; dotnet and godot 4 GiB. The reserve, factors, 4 GiB and +1 GiB are untuned guesses.
+  - New lock files in the state folder: `qwen.kind.<kind>.lock`, `qwen.mem.lock` and the `qwen.wait` marker, which keeps waiting exclusive jobs from starving.
+  - `vm.sh` keeps models loaded, allows Draw Things and lets fitting jobs run beside a VM that fits; it copies `mem.sh` to the second Mac, or removes the old copy there when that fails.
+  - Shared `dotnet` jobs turn off MSBuild node reuse and the shared compiler.
+  - Limits: never run on a real Mac with 48 GiB or more; other build daemons can keep a lock; a Magnitude server started later is not budgeted.
 - **Easier, privacy-safe setup of the Windows VM and the second Mac.**
   - `omega/guest/windows-setup.ps1` is the only source of the Windows block, used by `setup.sh` and `/omega-vm`; it fails clearly when not elevated.
   - `/omega-vm` can serve it as one `irm ... | iex` line on the VM's shared or host-only network only, for at most 15 minutes.

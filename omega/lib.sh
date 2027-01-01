@@ -1,4 +1,6 @@
 # Shared shell helpers (sourced by audit.sh and subagent.sh).
+# without a slash the folder of this file is unknown: never source a mem.sh of the current one, run without it
+case "${BASH_SOURCE[0]}" in */*) [ ! -f "${BASH_SOURCE[0]%/*}/mem.sh" ] || . "${BASH_SOURCE[0]%/*}/mem.sh" ;; esac
 # State shared by every session on this machine: the Qwen lock and the per-session block markers.
 STATE_DIR="${OMEGA_STATE_DIR:-$HOME/.claude/omega/state}"
 SID="${CLAUDE_CODE_SESSION_ID:-nosession}"
@@ -48,6 +50,7 @@ capped_run() {
 QWEN_BUSY=75
 QWEN_SKIP=90
 QWEN_PROBES=1  # 0 in heavy.sh: its jobs are not Qwen clients, so a busy local server does not concern them
+QWEN_WAITING=0  # 1 in heavy.sh while it will retry a busy job
 
 # true if Qwen failed earlier in this session. Without a session id the block expires after 4 hours.
 qwen_blocked() {
@@ -132,6 +135,10 @@ magnitude_active() {
 # or memory is short.
 # Magnitude (URL on :10100, QWEN_PROBES != 0) manages memory itself: its Qwen skips the memory and Draw Things
 # checks, runs beside Godot, Draw Things and heavy.sh jobs, and takes its own lock (one Magnitude job at a time).
+# From 48 GiB of RAM (see mem.sh), a job of a known kind (Qwen clients: qwen; others: OMEGA_NEEDS=qwen|dt|dotnet|godot): when the job fits the memory budget it
+# takes qwen.lock shared plus qwen.kind.<kind>.lock, so different kinds run together and exclusive holders still
+# exclude them. No kind, not fitting or unknown weights: the exclusive lock. An exclusive job that waits touches
+# qwen.wait, and new shared jobs yield to it.
 qwen_run() {
   local secs="$1"; shift
   # digits only and not zero, otherwise perl would expire the job at once
@@ -147,8 +154,16 @@ qwen_run() {
       { echo "qwen busy: the machine is short of memory"; return $QWEN_BUSY; }
   fi
   local server=""; [ "$QWEN_PROBES" = 0 ] || server="${ANTHROPIC_BASE_URL:-}"
-  # Draw Things runs outside the lock: Qwen never starts while it works (not with Magnitude)
-  if [ "$QWEN_PROBES" != 0 ] && [ "$magnitude" = 0 ] && dt_busy; then echo "qwen busy: Draw Things is working"; return $QWEN_BUSY; fi
+  local share="" nofit="" needs="${OMEGA_NEEDS:-}"
+  [ "$QWEN_PROBES" = 0 ] || needs=qwen  # a Qwen client is always of kind qwen
+  if [ -n "$needs" ] && [ "$magnitude" = 0 ] && type mem_share >/dev/null 2>&1; then
+    share=$(mem_share "$needs") || share=""
+  fi
+  # Draw Things runs outside the lock: Qwen never starts while it works (not with Magnitude, nor when both fit)
+  if [ "$QWEN_PROBES" != 0 ] && [ "$magnitude" = 0 ] && dt_busy; then
+    nofit="qwen busy: Draw Things is working"
+    [ -n "$share" ] || { echo "$nofit"; return $QWEN_BUSY; }
+  fi
   # the lock cannot see other LM Studio clients: ask the server too
   if [[ "$server" == *:1234* ]] && command -v lms >/dev/null; then
     local ps rc probe="${OMEGA_PROBE_TIMEOUT:-5}"
@@ -165,13 +180,40 @@ qwen_run() {
       echo "qwen busy: another client is connected to Ollama"; return $QWEN_BUSY
     fi ;;
   esac
-  perl -e '
+  local big=""  # from 48 GiB: "big", or "wait" for a caller that retries
+  if type mem_budget >/dev/null 2>&1 && mem_budget >/dev/null; then big=big; [ "$QWEN_WAITING" = 0 ] || big=wait; fi
+  perl -e "${MEM_ADMIT_PL:-}"'
     use Fcntl qw(:flock);
     use POSIX ();
-    ($lock, $busy, $skip, $t) = splice @ARGV, 0, 4;
+    ($lock, $busy, $skip, $t, $share, $nofit, $big) = splice @ARGV, 0, 7;
+    delete $ENV{OMEGA_NEEDS};  # a nested job must not inherit the kind of this one
     $^F = 1000;  # keep the lock descriptor open across exec
     unless (open($fh, ">>", $lock)) { print "qwen skipped: cannot open $lock: $!\n"; exit $skip }
-    unless (flock($fh, LOCK_EX | LOCK_NB)) { print "qwen busy: another job holds the lock\n"; exit $busy }
+    $fits = 0;
+    ($dir = $lock) =~ s{/[^/]*$}{};
+    if ($share ne "") {
+      ($fits, $mine, $own, $adm) = mem_admit($dir, $share) or do { print "qwen skipped: cannot lock beside $lock\n"; exit $skip };
+    }
+    if ($fits < 0) { print "qwen busy: an exclusive job is waiting\n"; exit $busy }
+    if ($fits) {
+      # shortcut: other build daemons (and a Magnitude server started later, not budgeted) can outlive the job
+      @ENV{"MSBUILDDISABLENODEREUSE", "UseSharedCompilation"} = (1, "false") if $share =~ /^dotnet /;
+      unless (flock($fh, LOCK_SH | LOCK_NB) && flock($mine, LOCK_EX | LOCK_NB)) { print "qwen busy: another job holds the lock\n"; exit $busy }
+      truncate($mine, 0); syswrite($mine, "$own\n");
+    } else {
+      close $adm if $adm;  # the exclusive attempts need no admission: do not hold up the others
+      if ($nofit ne "") { print "$nofit\n"; exit $busy }
+      # the admission of another job probes the Magnitude lock for an instant: do not call that busy
+      $tries = $big && $lock =~ /magnitude/ ? 20 : 0;
+      until (flock($fh, LOCK_EX | LOCK_NB)) {
+        if ($tries-- <= 0) {
+          if ($big eq "wait" && $lock !~ /magnitude/) { open($w, ">", "$dir/qwen.wait") && print($w getppid(), "\n") && close($w) }
+          print "qwen busy: another job holds the lock\n"; exit $busy
+        }
+        select(undef, undef, undef, 0.1);
+      }
+    }
+    close $adm if $adm;
     $SIG{$_} = sub { $got = 1 } for qw(TERM INT HUP);  # set before fork: no window without a handler
     # watchdog pipe: only this wrapper keeps the write end, so end-of-file means the wrapper is gone
     pipe($alive, $hold) or die "pipe: $!\n";
@@ -207,5 +249,5 @@ qwen_run() {
     $rc = $st & 127 ? 1 : $st >> 8;
     # busy and skip are reserved: coming from the job they are plain failures
     exit($rc == $busy || $rc == $skip ? 1 : $rc)
-  ' "$lock" "$QWEN_BUSY" "$QWEN_SKIP" "$secs" "$@"
+  ' "$lock" "$QWEN_BUSY" "$QWEN_SKIP" "$secs" "$share" "$nofit" "$big" "$@"
 }

@@ -3,6 +3,7 @@
 # under the machine-wide lock shared with local Qwen, so sessions of different projects never load the machine
 # together. Waits while another job holds the lock or memory is short (not when Magnitude is the active local server:
 # it manages memory itself), up to OMEGA_HEAVY_WAIT seconds (default 900).
+# From 48 GiB of RAM, OMEGA_NEEDS=qwen|dt|dotnet|godot lets jobs of different kinds run together (see lib.sh).
 # Exit: the command's status (its own 75 or 90 becomes 1: qwen_run reserves them), 124 on run timeout, 130 if
 # interrupted, 75 if the wait expired, 90 if the lock cannot be used, 127 if the command is not found, 2 on bad usage. stdin is passed through; fd 3 is
 # used internally, so the command does not get the caller's fd 3.
@@ -27,6 +28,7 @@ trap 'rm -f "$LOG"' EXIT
 exec 3>&1  # the job writes here; the messages of qwen_run go to $LOG
 end=$((SECONDS + 10#$wait_max)); said=
 while :; do
+  QWEN_WAITING=$((SECONDS < end))
   qwen_run "$secs" sh -c 'exec "$@" >&3 3>&-' heavy "$@" >"$LOG"; rc=$?
   [ $rc = $QWEN_BUSY ] && [ $SECONDS -lt $end ] || break
   [ -n "$said" ] || { echo "[heavy] waiting up to ${wait_max}s: $(sed 's/^qwen //' "$LOG")" >&2; said=1; }

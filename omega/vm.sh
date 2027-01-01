@@ -7,7 +7,7 @@
 # OMEGA_VM_CONF) and $O/vm.remote.conf (VM on the second Mac, or OMEGA_VM_REMOTE_CONF; ssh= as seen from that Mac).
 #   type=parallels|vmware|utm  name=<VM name; for vmware the .vmx path>  ssh=<ssh arguments to reach the guest>
 #   cli=<optional path of prlctl|vmrun|utmctl>
-# A VM never runs together with local Qwen or Draw Things on its own host: the second Mac first (free start, locks
+# Unless it fits the memory budget (48 GiB up, see take_locks), a VM never runs with Qwen or Draw Things on its host: the second Mac first (free start, locks
 # with -t 0), else this Mac (waits up to 900 s for the locks qwen.lock and qwen.magnitude.lock), for as long as the VM
 # is up. Draw Things is never quit. The lock is per host: a VM on the second Mac does not block this Mac.
 # A VM that was already running is used and left running; one the user paused is not touched (75). Exit: the command's status (its own 69, 70, 75, 76, 77
@@ -180,20 +180,57 @@ vm_suspend_checked() {
   vm_released "$1" "$2" "$3"
 }
 
-# take_locks <dir> <wait-seconds>: flocks qwen.lock and qwen.magnitude.lock (the files heavy.sh and Qwen lock) on fds 8
+# take_locks <dir> <wait-seconds> <type> <cli> <name>: flocks qwen.lock and qwen.magnitude.lock (the files heavy.sh and Qwen lock) on fds 8
 # and 9 of this shell, so they last until it exits. Not through a lockf wrapper: SIGTERM/SIGHUP to the process group
 # kills it and frees the lock while the VM is still being suspended. A flock belongs to the open file description, which
 # the shell shares with perl through fds 8 and 9: it stays held after perl exits. Children that may leave a daemon get 8>&- 9>&-.
 # On a function or case command that redirection is undone afterwards: bash keeps a close-on-exec copy of the fd, so the
 # shell holds the lock all along (test_routing.py asserts it during a slow suspend).
+# From 48 GiB, when the VM fits beside what is resident and running (mem.sh), fd 8 is qwen.lock shared and fd 9 is
+# qwen.kind.vm.lock, holding the VM weight, so jobs that fit run beside it; sets keep=1. Else the two exclusive locks.
 take_locks() {
-  mkdir -p "$1" && exec 8>>"$1/qwen.lock" 9>>"$1/qwen.magnitude.lock" || return 1
+  mkdir -p "$1" || return 1
+  local end=$((SECONDS + $2)) share left=$2 big=0
+  # shortcut: if the server of Magnitude starts after the VM, its model was not reserved
+  while [ -f "$O/mem.sh" ] && . "$O/mem.sh" && mem_budget >/dev/null; do
+    big=1
+    exec 8>>"$1/qwen.lock" 9>>"$1/qwen.kind.vm.lock" || return 1  # reopening drops what a failed try had locked
+    share=$(mem_share vm "$3" "$4" "$5" 8>&- 9>&-) || break  # under 48 GiB or unknown weights
+    perl -e "$MEM_ADMIT_PL"'
+      open(my $l, ">&=", 8) && open(my $v, "+>>&=", 9) or exit 1;
+      my ($fits, undef, $own, $adm) = mem_admit($ARGV[0], $ARGV[1], $v) or exit 1;
+      exit 75 if $fits < 0;
+      exit 3 unless $fits;
+      flock($l, LOCK_SH | LOCK_NB) && flock($v, LOCK_EX | LOCK_NB) or exit 75;
+      truncate($v, 0); syswrite($v, "$own\n");' "$1" "$share"
+    case $? in
+      0) keep=1; return 0 ;;
+      75) ;;
+      *) exec 8>>"$1/qwen.lock" 9>>"$1/qwen.magnitude.lock" || return 1  # not fitting, or the admission failed
+         # fd 9 gets 2 s: the admission of another job probes the Magnitude lock for an instant
+         perl -MFcntl=:flock -e 'for (8, 9) { open(my $h, ">&=", $_) or exit 1; push @keep, $h; my $n = $_ == 9 ? 20 : 0;
+             until (flock($h, LOCK_EX | LOCK_NB)) { exit 75 if $n-- <= 0; select(undef, undef, undef, 0.1) } }'
+         case $? in 0) return 0 ;; 75) ;; *) return 1 ;; esac
+         [ $SECONDS -ge $end ] || echo $$ > "$1/qwen.wait" ;;  # new shared jobs yield to us
+    esac
+    exec 8>&- 9>&-  # hold nothing while sleeping
+    left=$((end - SECONDS))
+    ((left > 0)) || return 75
+    sleep $((left < 5 ? left : 5))
+  done
+  left=$((end - SECONDS)); ((left > 0)) || left=0
+  exec 8>>"$1/qwen.lock" 9>>"$1/qwen.magnitude.lock" || return 1
   perl -MFcntl=:flock -e '
-    $end = time + shift;
+    $end = time + shift; ($big, $dir) = splice @ARGV, 0, 2;
     for (8, 9) {
       open(my $h, ">&=", $_) or exit 1; push @keep, $h;
-      until (flock($h, LOCK_EX | LOCK_NB)) { exit 75 if time >= $end; select(undef, undef, undef, 0.5) }
-    }' "$2"
+      $n = $big && $_ == 9 ? 4 : 0;
+      until (flock($h, LOCK_EX | LOCK_NB)) {
+        exit 75 if time >= $end && $n-- <= 0;
+        if ($big && time < $end) { open($w, ">", "$dir/qwen.wait") && print($w getppid(), "\n") && close($w) }
+        select(undef, undef, undef, 0.5);
+      }
+    }' "$left" "$big" "$1"
 }
 
 # proc_up <pgrep args>: true when a process matches, false when none does; a failed pgrep ends the session
@@ -209,7 +246,7 @@ session() {
   [[ "$secs" =~ ^[1-9][0-9]{0,5}$ ]] || usage
   sa=(); read -r -a sa <<< "$sshs"  # global: the cleanup may shut the guest down over it
   [ ${#sa[@]} -gt 0 ] || usage
-  started=0; mag_ids=()
+  started=0; mag_ids=(); keep=0
   exec 3<&0 < /dev/null  # only the guest command reads the caller's stdin
   cleanup() {
     trap - EXIT
@@ -228,7 +265,7 @@ session() {
   }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP PIPE  # PIPE: a dropped remote connection still ends through cleanup
-  take_locks "$lockdir" "$wait"
+  take_locks "$lockdir" "$wait" "$type" "$cli" "$name"
   case $? in 0) ;; 75) say "busy: another heavy job holds the lock"; exit $BUSY;; *) say "cannot lock in $lockdir"; exit 70;; esac
 
   vm_running "$type" "$cli" "$name" 8>&- 9>&-; local st=$?
@@ -242,7 +279,7 @@ session() {
   ! user_paused || { say "$name is paused: resume or shut it down first"; exit $BUSY; }
 
   # Draw Things is never quit: busy means a connected client or CPU above 5%
-  if proc_up -x DrawThings; then
+  if [ $keep = 0 ] && proc_up -x DrawThings; then
     if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:7860 -sTCP:ESTABLISHED 2>/dev/null)" ]; then
       say "Draw Things is working"; exit $BUSY
     fi
@@ -254,9 +291,9 @@ session() {
     done
   fi
 
-  # idle local models go away before the VM starts, always. Only running services are touched, and any failed
+  # idle local models go away before the VM starts, unless they fit beside it (keep, see take_locks). Only running services are touched, and any failed
   # discovery, parse, stop or unload aborts before the VM starts (the cleanup loads the Magnitude models back)
-  if proc_up -f "$LMS_PAT"; then
+  if [ $keep = 0 ] && proc_up -f "$LMS_PAT"; then
     command -v lms >/dev/null || { say "LM Studio is running but lms is missing, cannot unload it"; exit $BUSY; }
     local ps; ps=$(lim lms ps --json 2>/dev/null 8>&- 9>&-) || { say "cannot read the LM Studio state"; exit $BUSY; }
     local n; n=$(printf '%s' "$ps" | python3 -I -c 'import json,sys
@@ -268,7 +305,7 @@ print(len(d))')
     case $? in 0) ;; 3) say "LM Studio is generating"; exit $BUSY;; *) say "cannot parse the LM Studio state"; exit $BUSY;; esac
     [ "$n" = 0 ] || PING="pgrep -f '[L]M Studio\.app/Contents/MacOS|(^|/)[l]lmster( |$)'" lim lms unload --all >&2 8>&- 9>&- || { say "cannot unload LM Studio"; exit $BUSY; }
   fi
-  if proc_up -x ollama || proc_up -x Ollama; then
+  if [ $keep = 0 ] && { proc_up -x ollama || proc_up -x Ollama; }; then
     command -v ollama >/dev/null || { say "Ollama is running but ollama is missing, cannot unload it"; exit $BUSY; }
     if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:11434 -sTCP:ESTABLISHED 2>/dev/null)" ]; then
       say "Ollama is working"; exit $BUSY
@@ -279,7 +316,7 @@ print(len(d))')
       PING="curl -s -m 5 http://localhost:11434/api/version" lim ollama stop "$m" >&2 8>&- 9>&- || { say "cannot stop Ollama model $m"; exit $BUSY; }
     done
   fi
-  if curl -sf -m 2 -o /dev/null http://localhost:10100/inference/v1/models; then
+  if [ $keep = 0 ] && curl -sf -m 2 -o /dev/null http://localhost:10100/inference/v1/models; then
     command -v magnitude >/dev/null || { say "Magnitude is running but magnitude is missing, cannot unload it"; exit $BUSY; }
     local mlist mready id
     mlist=$(lim magnitude models list --json 2>/dev/null 8>&- 9>&-) || { say "cannot list Magnitude models"; exit $BUSY; }
@@ -376,8 +413,14 @@ run() {
   if [ $rok = 1 ] && [ -f "$O/remote.sh" ]; then
     case "$("$BASH" "$O/remote.sh" probe 2>/dev/null </dev/null)" in
       free*)
+        # optional on the other side (without it vm.sh always unloads), so a failed copy is not an error
+        # a copy that fails must not leave an older mem.sh there; if even that cannot be removed, the VM runs here
+        local memok=1
+        { [ -f "$O/mem.sh" ] && "$BASH" "$O/remote.sh" run 'mkdir -p omega-remote && cat > omega-remote/mem.sh.new.$$ && mv omega-remote/mem.sh.new.$$ omega-remote/mem.sh' < "$O/mem.sh"; } ||
+          "$BASH" "$O/remote.sh" run 'rm -f omega-remote/mem.sh' </dev/null || memok=0
         # copied under a temp name then moved: a session already running the old file keeps its inode
-        if "$BASH" "$O/remote.sh" run 'mkdir -p omega-remote && cat > omega-remote/vm.sh.new.$$ && mv omega-remote/vm.sh.new.$$ omega-remote/vm.sh' < "$0"; then
+        if [ $memok = 0 ]; then :
+        elif "$BASH" "$O/remote.sh" run 'mkdir -p omega-remote && cat > omega-remote/vm.sh.new.$$ && mv omega-remote/vm.sh.new.$$ omega-remote/vm.sh' < "$0"; then
           # the same two locks as the local run, taken by the remote session, no wait
           "$BASH" "$O/remote.sh" run 'bash omega-remote/vm.sh __session omega-remote/vm.started "${OMEGA_STATE_DIR:-$HOME/.claude/omega/state}" 0 '"$(printf '%q ' "$R_type" "$R_name" "$R_cli" "$R_ssh" "$secs" "$cmd")" < "$inp"
           rc=$?
