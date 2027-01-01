@@ -19,5 +19,7 @@
   icacls.exe "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"
   if ($LASTEXITCODE) { throw "icacls failed: sshd would ignore administrators_authorized_keys." }
   Restart-Service sshd
+  $u = (Get-CimInstance Win32_ComputerSystem).UserName
+  if ($u -and $u -ne (whoami)) { Write-Warning "Elevated as another account than $u. Log in over SSH with the account printed below; $u works only if it is an administrator." }
   whoami; (Get-NetIPAddress -AddressFamily IPv4 | Where-Object PrefixOrigin -ne WellKnown).IPAddress
 }

@@ -50,6 +50,16 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
   - It goes through `vm.sh`, which takes the locks itself.
 - **README.** VM setup and shared-machines sections, updated diagrams and a component diagram.
 
+### Fixed
+
+- **Open audit notes of the VM and second-Mac setup.**
+  - `setup.sh` writes `-i ~/.ssh/omega_vm`, so a home folder with spaces works.
+  - A failed connection test no longer leaves the host key saved under the VM alias, unless it was already there.
+  - `remote-setup.sh` asks whether to restrict a main-Mac key already in `authorized_keys` without the tunnel restriction.
+  - `vm.sh` does not touch a Parallels or UTM VM you paused (exit 75).
+  - `windows-setup.ps1` warns when the elevated account is not the console user (not run on a real guest).
+  - README states that `OMEGA_VM_LEASES` paths cannot contain spaces.
+
 ## [1.14.0] - 2026-12-29
 
 ### Added

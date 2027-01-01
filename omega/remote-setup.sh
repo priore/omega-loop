@@ -20,12 +20,20 @@ die() { echo "remote-setup: $*" >&2; exit 1; }
 usage() { echo "usage: remote-setup.sh <main-host.local> <main-user> <main-host-public-key> <main-client-public-key> [port=2222] | remove" >&2; exit 2; }
 ask() { local a; printf '%s [y/N] ' "$1"; read -r a || a=; echo; case "$a" in y|Y|yes) return 0;; esac; return 1; }
 
+# drop <grep -v arguments>: filters authorized_keys in place, so its mode, owner and a symlink stay as they are
+drop() {
+  local t="$auth.new.$$"
+  grep -v "$@" "$auth" > "$t"; [ $? -le 1 ] || { rm -f "$t"; die "cannot rewrite $auth"; }
+  cat "$t" > "$auth" || die "cannot rewrite $auth (the new content is in $t)"
+  rm -f "$t"
+}
+
 if [ "${1:-}" = remove ] && [ $# = 1 ]; then
   ask "Stop the tunnel and delete $plist, $key(.pub), $known and the lines marked $mark in $auth?" || die "nothing changed"
   launchctl bootout "$domain/$label" >/dev/null 2>&1
   rm -f "$plist" "$key" "$key.pub" "$known"
   if [ -f "$auth" ] && grep -q " $mark\$" "$auth"; then
-    grep -v " $mark\$" "$auth" > "$auth.new.$$"; [ $? -le 1 ] && mv -f "$auth.new.$$" "$auth" || die "cannot rewrite $auth"
+    drop " $mark\$"
   fi
   echo "Removed. On the main Mac delete the tunnel key line in ~/.ssh/authorized_keys and ~/.claude/omega/remote.conf."
   exit 0
@@ -72,6 +80,12 @@ TXT
 ask "Continue?" || die "nothing changed"
 
 mkdir -p "$ssh_dir" "$agents" || die "cannot create folders"
+# the same key already there without the restriction (added by hand): restrict it only if the user says so
+if grep -F -- "$client_b64" "$auth" 2>/dev/null | grep -v '^#' | grep -qvF 'from="127.0.0.1,::1"'; then
+  if ask "The main Mac's key is already in $auth and also works without the tunnel. Replace that line with a tunnel-only one?"; then
+    drop -F -- "$client_b64"
+  else echo "Left unrestricted."; fi
+fi
 if ! grep -qF -- "$client_b64" "$auth" 2>/dev/null; then
   [ ! -s "$auth" ] || [ -z "$(tail -c 1 "$auth")" ] || echo >> "$auth"  # never glue to an unterminated last line
   printf 'from="127.0.0.1,::1" ssh-ed25519 %s %s\n' "$client_b64" "$mark" >> "$auth" || die "cannot write $auth"

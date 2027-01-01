@@ -10,7 +10,7 @@
 # A VM never runs together with local Qwen or Draw Things on its own host: the second Mac first (free start, locks
 # with -t 0), else this Mac (waits up to 900 s for the locks qwen.lock and qwen.magnitude.lock), for as long as the VM
 # is up. Draw Things is never quit. The lock is per host: a VM on the second Mac does not block this Mac.
-# A VM that was already running is used and left running. Exit: the command's status (its own 69, 70, 75, 76, 77
+# A VM that was already running is used and left running; one the user paused is not touched (75). Exit: the command's status (its own 69, 70, 75, 76, 77
 # become 1), 124 on timeout, 69 not configured (or the connection to the second Mac dropped), 70 VM did not start or answer, 75 busy, 2 bad usage.
 # The guest address may change (DHCP). When the configured ssh= has `-o HostKeyAlias=<alias>` and the configured address
 # does not answer, the session tries the addresses `vm.sh ip` finds (hypervisor, then DHCP leases) with
@@ -106,6 +106,14 @@ vm_running() {
     parallels) out=$(pv_info "$2" "$3" State) || return 2; [ "$out" = running ] ;;
     vmware) out=$(lim "$2" list 2>/dev/null) || return 2; printf '%s\n' "$out" | grep -Fxq -- "$3" ;;
     utm) out=$(utmc "$2" status "$3") && [ -n "$out" ] || return 2; [ "$out" = started ] ;;
+  esac
+}
+# vm_paused <type> <cli> <name>
+vm_paused() {
+  case "$1" in
+    parallels) [ "$(pv_info "$2" "$3" State)" = paused ] ;;
+    utm) [ "$(utmc "$2" status "$3")" = paused ] ;;
+    *) return 1 ;;
   esac
 }
 # shortcut: RAM release of `utmctl suspend --save-state` is not verified, settle on the second Mac before relying on it
@@ -226,6 +234,13 @@ session() {
   vm_running "$type" "$cli" "$name" 8>&- 9>&-; local st=$?
   [ $st != 2 ] || { say "cannot read the state of $name"; exit 70; }
 
+  # paused without our marker: the user did it, and resuming would end with a suspend or a shutdown of their session.
+  # Checked before the models are unloaded, so nothing changes; and again after, in case it was paused meanwhile
+  user_paused() {
+    [ $st = 1 ] && [ "$(cat "$marker" 2>/dev/null)" != "$type $name" ] && vm_paused "$type" "$cli" "$name" 8>&- 9>&-
+  }
+  ! user_paused || { say "$name is paused: resume or shut it down first"; exit $BUSY; }
+
   # Draw Things is never quit: busy means a connected client or CPU above 5%
   if proc_up -x DrawThings; then
     if command -v lsof >/dev/null && [ -n "$(lsof -nP -t -iTCP:7860 -sTCP:ESTABLISHED 2>/dev/null)" ]; then
@@ -287,6 +302,7 @@ for m in (d["models"] if isinstance(d, dict) else d):  # an unexpected shape fai
   # a VM running without our marker belongs to the user; a marker is a plain flag, written only under the locks
   # the marker names its VM, so a leftover never claims another one after a config change
   [ ! -e "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" = "$type $name" ] || rm -f "$marker"
+  ! user_paused || { say "$name is paused: resume or shut it down first"; exit $BUSY; }
   if [ $st = 1 ] || [ -e "$marker" ]; then
     started=1
     mkdir -p "$(dirname "$marker")" && printf '%s\n' "$type $name" > "$marker" || { say "cannot write $marker"; exit 70; }

@@ -63,10 +63,10 @@ vm() {
   [ ! -e "$conf" ] || ask "$conf already exists. Replace it?" || return 0
 
   ask "Create the SSH key ~/.ssh/omega_vm on that Mac, if missing? (no passphrase: whoever can use your account there can enter the VM)" || return 0
-  local out home pub
-  out=$(on 'umask 077; mkdir -p "$HOME/.ssh" && { [ -f "$HOME/.ssh/omega_vm" ] || ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/omega_vm" </dev/null >&2; } && printf "%s\n" "$HOME" && cat "$HOME/.ssh/omega_vm.pub"' </dev/null) ||
+  local out pub
+  out=$(on 'umask 077; mkdir -p "$HOME/.ssh" && { [ -f "$HOME/.ssh/omega_vm" ] || ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/omega_vm" </dev/null >&2; } && cat "$HOME/.ssh/omega_vm.pub"' </dev/null) ||
     { say "Cannot create the key."; return 1; }
-  home=$(printf '%s\n' "$out" | sed -n 1p); pub=$(printf '%s\n' "$out" | sed -n 2p)
+  pub=$(printf '%s\n' "$out" | sed -n 1p)
   say ""
   say "Start Windows, open PowerShell as administrator and paste this block:"
   say ""
@@ -84,7 +84,11 @@ vm() {
   [[ "$ip" =~ ^[A-Za-z0-9.-]+$ && "$user" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { say "Invalid address or user name (no spaces)."; return 1; }
   # the alias ties the saved host key to the VM, not to its address, so a new address still passes the key check
   local alias="omega-vm-$(printf '%s' "$name" | tr -cd 'A-Za-z0-9_-')-$(printf '%s' "$name" | cksum | cut -d' ' -f1)"  # never empty or shared
-  local args="-i $home/.ssh/omega_vm -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=$alias $user@$ip" err
+  local args="-i ~/.ssh/omega_vm -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=$alias $user@$ip" err
+  # accept-new saves the host key even when the login then fails: remember whether the alias was already known
+  local known=0  # ssh-keygen -F: 0 known, 1 not known, anything else (connection dropped) leaves known_hosts alone
+  # without the file ssh-keygen exits 255, so test it first
+  on "[ -f ~/.ssh/known_hosts ] && ssh-keygen -F $alias >/dev/null 2>&1" </dev/null || known=$?
   say "Testing the connection..."
   if err=$(on "ssh -n -o BatchMode=yes -o ConnectTimeout=8 $(printf '%q ' $args) hostname 2>&1" </dev/null); then
     say "Connected: $err"
@@ -95,6 +99,9 @@ vm() {
       *"timed out"*|*refused*|*"No route"*) say "No answer: is Windows on, is the IP right, did the block end without errors?";;
       *) say "Connection failed: $err";;
     esac
+    # a host that refused us (a stale lease) must not stay saved as this VM
+    [ $known != 1 ] || on "ssh-keygen -R $alias >/dev/null 2>&1" </dev/null || :
+    [ $known -le 1 ] || say "If Windows was not the host at that address, run: ssh-keygen -R $alias"
     ask "Save the configuration anyway?" || return 1
   fi
   ask "Write $conf?" || return 0
