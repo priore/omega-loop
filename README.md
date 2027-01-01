@@ -212,7 +212,7 @@ flowchart TD
     A["Coordinator judgment for each part"] -- "Qwen first" --> C{All Qwen<br/>limits met?}
     A -- "Sonnet, Opus,<br/>Fable or Codex" --> R[Chosen remote reviewer]
     C -- Yes --> G[Qwen reviews]
-    L["Shared lock held by heavy.sh<br/>or vm.sh: Qwen is busy<br/>(Magnitude: heavy.sh does not count)"] -.-> C
+    L["Lock held by heavy.sh or vm.sh<br/>(and no fit from 48 GiB): Qwen is busy<br/>(Magnitude: heavy.sh does not count)"] -.-> C
     C -- No --> N[Next provider in the order]
     G -- "Failed: Qwen blocked<br/>this session" --> N
     R -- Failed --> N
@@ -270,7 +270,7 @@ Each Mac reads its own installed RAM (`sysctl -n hw.memsize`). From 48 GiB, jobs
 * **When a weight is unknown, or the sum does not fit,** the job runs alone. For example: Draw Things is not running or uses a built-in model other than Flux klein 4B, or an Ollama client has no model loaded.
 * **Lock files** in `~/.claude/omega/state` (never delete them): `qwen.lock` is shared by jobs that run together and exclusive otherwise; `qwen.kind.<kind>.lock` holds the weight of the running job of that kind; `qwen.mem.lock` admits one job at a time; `qwen.wait` is touched by a job waiting to run alone, and new shared jobs yield to it for 20 s after the last touch.
 * **Windows VM:** when the VM fits, `vm.sh` keeps local models loaded, does not refuse because Draw Things is working, and lets fitting jobs run beside the VM. For a VM on the second Mac it copies `mem.sh` there; if the copy fails it removes the old one, and the VM runs alone.
-* **Limits:** in shared mode `dotnet` jobs get `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, but other build daemons can outlive a job and keep its lock; a Magnitude server started after a job was admitted is not budgeted.
+* **Limits:** in shared mode `dotnet` jobs get `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, but other build daemons can outlive a job and keep its lock; a Magnitude server started after a job was admitted is not budgeted, and neither is a VMware or UTM VM you started by hand beside the one `vm.sh` runs.
 
 ### A second Mac as a parallel worker
 
@@ -568,7 +568,7 @@ flowchart LR
         PR["Claude, Qwen, Codex,<br/>Ergo, Antigravity"]
     end
     subgraph SH["Shared resources"]
-        H["heavy.sh<br/>turns on this Mac"]
+        H["heavy.sh, mem.sh<br/>turns, or together<br/>from 48 GiB"]
         V["vm.sh<br/>Windows VM"]
         M["remote.sh<br/>second Mac"]
     end

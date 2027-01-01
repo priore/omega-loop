@@ -13,7 +13,7 @@ All notable changes to OMEGA-LOOP. The format follows [Keep a Changelog](https:/
   - New lock files in the state folder: `qwen.kind.<kind>.lock`, `qwen.mem.lock` and the `qwen.wait` marker, which keeps waiting exclusive jobs from starving.
   - `vm.sh` keeps models loaded, allows Draw Things and lets fitting jobs run beside a VM that fits; it copies `mem.sh` to the second Mac, or removes the old copy there when that fails.
   - Shared `dotnet` jobs turn off MSBuild node reuse and the shared compiler.
-  - Limits: never run on a real Mac with 48 GiB or more; other build daemons can keep a lock; a Magnitude server started later is not budgeted.
+  - Limits: never run on a real Mac with 48 GiB or more; other build daemons can keep a lock; a Magnitude server started later, or a VMware or UTM VM started by hand beside the `vm.sh` one, is not budgeted.
 - **Easier, privacy-safe setup of the Windows VM and the second Mac.**
   - `omega/guest/windows-setup.ps1` is the only source of the Windows block, used by `setup.sh` and `/omega-vm`; it fails clearly when not elevated.
   - `/omega-vm` can serve it as one `irm ... | iex` line on the VM's shared or host-only network only, for at most 15 minutes.
